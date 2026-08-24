@@ -4,7 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[dependencies]
-bridge-protocol = { path = "../bridge-protocol" }
-bridge-storage = { path = "../bridge-storage" }
+[lints]
+workspace = true
 
+[dependencies]
+bridge-protocol = { path = "../bridge-protocol", version = "=0.0.0" }
+bridge-storage = { path = "../bridge-storage", version = "=0.0.0" }

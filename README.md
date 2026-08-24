@@ -2,7 +2,11 @@
 
 本仓库用于实现 Rodin 网页端与 ZBrush 之间的资产桥接插件。
 
-当前阶段已经完成参考实现审计、官方 SDK/插件生态调研和基础仓库骨架，尚未进入功能代码开发。后续实现必须遵守根目录 `AGENTS.md` 和以下文档：
+当前阶段已完成兼容协议冻结和纯 domain/storage 核心；Gate P0 证据及 Gate P1 当前证据分别记录在
+[`PHASE0_EVIDENCE.md`](docs/PHASE0_EVIDENCE.md) 和
+[`PHASE1_EVIDENCE.md`](docs/PHASE1_EVIDENCE.md)。Gate P1 仍受 Windows durable rename 阻塞，
+Phase 2 sidecar 服务尚未开始。后续实现必须
+遵守根目录 `AGENTS.md` 和以下文档：
 
 - [总体架构](docs/ARCHITECTURE.md)
 - [网页 WebSocket 事实协议](docs/websocket-api.md)

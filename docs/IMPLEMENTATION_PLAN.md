@@ -78,6 +78,11 @@ Gate P0（开发准入）：
 
 ### Phase 1：纯 domain/storage 核心
 
+当前状态：**Gate P1 尚未完全满足**。纯 domain/storage 核心、SID ownership tombstone、
+确定性故障注入、恢复与 retention 测试、锁定依赖和依赖审计已完成；Windows durable
+rename 仍是已知阻塞项，按用户决定延期到后续存储扩展处理。逐项证据见
+[PHASE1_EVIDENCE.md](PHASE1_EVIDENCE.md)。本阶段没有实现或验证 Phase 2 的网络服务。
+
 工作：
 
 - Rust workspace、lint、format、deny policy 和锁定依赖。

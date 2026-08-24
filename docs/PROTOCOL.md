@@ -185,7 +185,9 @@ SID 兼容读取顺序：`data.sid`，其次顶层 `sid`。
 - 返回最早一个 `pending` 任务，并在同一事务中转为 `processing`/leased。
 - 同一任务不得同时租给两个网页连接。
 - 无任务时必须只返回 `{"type":"fetch_task_return","task":null}`，不附加 `sid: null`。
-- 连接断开不立即失败任务；租约到期后可以回到 pending 或变为 failed，行为由固定策略和测试决定。
+- 连接断开不立即失败任务。`processing` 租约到期且任务总期限尚未到达时回到
+  `pending`，允许其他连接重新租赁；任务从创建起达到默认 2000 秒总期限后进入
+  `expired`。租约恢复和总期限判断必须在同一写事务中完成。
 - 对通过当前连接探测为 Firefox/Safari 的客户端，必须在返回副本中把 `task.config.type` 设为 `OneClick`；禁止修改持久任务，也禁止影响其他连接。
 
 ### 3.5 `fetch_material_config`
@@ -488,7 +490,9 @@ queued -> active -> importing -> consumed
 
 ## 7. 幂等、恢复与保留
 
-- 相同 SID 的第二个任务提交必须拒绝。
+- 相同 SID 的第二个任务提交必须拒绝。daemon 首次接受 SID 时必须在同一事务中写入
+  session-lifetime ownership tombstone；`clear`、task retention 和 audit retention 均不得
+  删除该 tombstone，避免迟到结果在 SID 被复用后归属到新任务。
 - 同一 active SID 的相同结果重发可以按 payload SHA-256 幂等返回 OK。
 - 同一 SID 的不同结果重发必须拒绝，除非显式进入允许 replacement 的协议版本。
 - daemon 启动时必须检查 DB schema、未完成 staging、import lock、租约和资产目录。

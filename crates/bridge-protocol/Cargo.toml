@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-[dependencies]
-bridge-domain = { path = "../bridge-domain" }
+[lints]
+workspace = true
 
+[dependencies]
+bridge-domain = { path = "../bridge-domain", version = "=0.0.0" }
