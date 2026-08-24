@@ -1,0 +1,14 @@
+[workspace]
+members = [
+    "crates/bridge-domain",
+    "crates/bridge-protocol",
+    "crates/bridge-storage",
+    "crates/bridge-service",
+    "crates/rodin-bridge",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+publish = false

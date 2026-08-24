@@ -1,0 +1,3 @@
+// Rodin Bridge ZScript source placeholder.
+// Functional host implementation begins in Phase 3.
+

@@ -1,0 +1,12 @@
+* text=auto
+
+*.md text eol=lf
+*.rs text eol=lf
+*.toml text eol=lf
+plugin/zscript/*.txt text eol=crlf
+
+*.icns binary
+*.ico binary
+*.jpg binary
+*.png binary
+

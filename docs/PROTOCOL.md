@@ -1,0 +1,509 @@
+# Rodin Bridge 通信与状态协议
+
+状态：Draft for implementation
+
+公开线协议基线：[websocket-api.md](websocket-api.md)
+
+内部 schema：`rodin.zbrush.bridge/v1`
+
+`websocket-api.md` 是当前网页实际行为的事实来源，本文定义它在 ZBrush 中的实现约束，以及 ZScript 与 sidecar 的内部边界、状态机和文件发布语义。若两份文档在公开消息字段或时序上冲突，必须先按 `websocket-api.md` 修正本文，禁止由实现自行选择。内部安全和事务增强不能改变网页已依赖的响应结构。
+
+## 1. 规范用语
+
+- MUST/必须：兼容性或正确性要求。
+- MUST NOT/禁止：实现不得出现。
+- SHOULD/应当：除非有记录充分的例外，否则必须执行。
+- MAY/可以：兼容扩展。
+
+## 2. 公开 WebSocket 边界
+
+### 2.1 连接
+
+- 服务只监听 `127.0.0.1`。
+- 默认扫描端口 `61863-61873`；固定端口可由用户配置。
+- 路径可以是 `/` 或 `/ws?id=<browser-session-id>`。
+- 客户端业务消息必须是 UTF-8 JSON object 文本帧。
+- 支持标准 fragment、Ping/Pong 和 Close；拒绝二进制业务消息。
+- 默认消息上限为 256 MiB，配置只能在编译期硬上限范围内调整。
+- HTTP Upgrade 必须校验 `Origin`。无 Origin 只允许由明确的开发配置开启。
+
+### 2.2 兼容响应原则
+
+现有网页依赖 `request_type` / `request_type_return` 配对，没有统一 request ID。实现必须：
+
+- 保持现有成功响应的 `type` 和关键字段。
+- v1 不得要求、生成或依赖通用 `request_id`。
+- 对单连接同一种请求最多保留一个 in-flight handler；服务端按接收顺序处理，避免同类型响应错配。
+- 未知类型返回 `{"type":"default","data":<original>}`。
+- 非法 JSON 返回 `invalid_json`；已识别请求的业务处理异常返回 `request_failed`。两者不得改变既有成功响应。
+
+错误结构：
+
+```json
+{
+  "type": "error",
+  "error": {
+    "code": "invalid_json | request_failed",
+    "message": "Human-readable summary",
+    "request_type": "optional-original-type"
+  },
+  "sid": "optional-task-sid"
+}
+```
+
+错误详情禁止包含本地绝对路径、token 或堆栈。
+
+## 3. 公开事件
+
+### 3.1 事件总表
+
+| 方向 | 请求 type | 响应 type | v1 结论 |
+| --- | --- | --- | --- |
+| 网页 -> Bridge | `send_model` | `send_model_return` | 必须实现 |
+| 网页 -> Bridge | `fetch_task` | `fetch_task_return` | 必须实现 |
+| 网页 -> Bridge | `fetch_material_config` | `fetch_material_config_return` | 必须实现 |
+| 网页 -> Bridge | `fetch_sim_ready` | `default` | 明确不支持 |
+| Bridge -> 网页 | `ping_client` | `ping_client_return` | 必须实现 |
+
+`hello_client`、`rodin_auth`、`web_connect`、`fail_task`、`query_task_status`、`fetch_task_result`、`skip_task`、`clear_task` 和 `any_client_connected` 是部分参考服务端或其宿主内客户端的能力，不属于新增文档确认的当前网页契约。v1 不得因为参考代码中存在 handler 就把它们加入公开兼容面。
+
+### 3.2 `send_model` 端口探测
+
+旧网页在 WebSocket open 后发送不带 `files` 的 `send_model`：
+
+```json
+{
+  "type": "send_model",
+  "data": {"browser": "Chrome"}
+}
+```
+
+为保持兼容，Bridge 必须返回：
+
+```json
+{"type":"send_model_return","sid":null,"data":"Fail"}
+```
+
+这里的 `Fail` 只表示没有资产文件，连接本身已经探测成功。不能把此消息写入失败任务或错误日志。
+
+该探测同时完成连接登记和浏览器分类。`Firefox`/`Safari` 的兼容状态必须保存在当前 WebSocket connection 上，禁止使用会被另一个浏览器连接覆盖的进程级全局 bool。
+
+### 3.3 `send_model` 提交资产
+
+请求：
+
+```json
+{
+  "type": "send_model",
+  "data": {
+    "sid": "optional-task-sid",
+    "files": [
+      {
+        "filename": "RodinResult.obj",
+        "format": "obj",
+        "length": 0,
+        "md5": "md5-of-complete-data-url",
+        "content": "data:model/obj;base64,..."
+      }
+    ],
+    "location": [0, 0, 0]
+  }
+}
+```
+
+SID 兼容读取顺序：`data.sid`，其次顶层 `sid`。
+
+`data.location` 必须接受并随资产记录，但 ZBrush v1 不应用位移。字段缺失时按 `[0, 0, 0]` 处理。
+
+路由规则必须严格如下：
+
+| SID | 行为 |
+| --- | --- |
+| 存在且匹配 active task | 原子发布为该任务结果 |
+| 缺失或空 | 放入独立的网页直送 FIFO |
+| 存在但未知/已终结 | 拒绝；禁止降级成网页直送资产 |
+
+成功响应：
+
+```json
+{"type":"send_model_return","sid":"optional-task-sid","data":"OK"}
+```
+
+`OK` 的精确定义是：所有文件已通过校验并持久化，任务结果或 inbox item 已可以在 Bridge 重启后恢复。它不表示 ZBrush 已导入。
+
+`files` 缺失、为 null 或为空时必须逐字段返回探测兼容结构，不在 v1 的 `send_model_return` 中增加自定义 `error` object：
+
+```json
+{
+  "type": "send_model_return",
+  "sid": null,
+  "data": "Fail"
+}
+```
+
+非空 asset 在内容校验中失败时仍返回 `send_model_return` + `data: "Fail"`；`sid` 回显请求中的 SID，无 SID 时为 null。详细失败原因写入任务状态和去敏日志。若请求携带的是一个仍 active 的 SID，任务可以转为 failed；未知 SID 只能拒绝，不能创建记录。
+
+### 3.4 `fetch_task`
+
+请求：
+
+```json
+{"type":"fetch_task"}
+```
+
+无任务：
+
+```json
+{"type":"fetch_task_return","task":null}
+```
+
+有任务：
+
+```json
+{
+  "type": "fetch_task_return",
+  "sid": "task-sid",
+  "task": {
+    "type": "image",
+    "id": "task-sid",
+    "prompt": "",
+    "config": {},
+    "image": [],
+    "condition": {}
+  }
+}
+```
+
+语义：
+
+- 请求中的 SID 不参与选取任务。
+- 返回最早一个 `pending` 任务，并在同一事务中转为 `processing`/leased。
+- 同一任务不得同时租给两个网页连接。
+- 无任务时必须只返回 `{"type":"fetch_task_return","task":null}`，不附加 `sid: null`。
+- 连接断开不立即失败任务；租约到期后可以回到 pending 或变为 failed，行为由固定策略和测试决定。
+- 对通过当前连接探测为 Firefox/Safari 的客户端，必须在返回副本中把 `task.config.type` 设为 `OneClick`；禁止修改持久任务，也禁止影响其他连接。
+
+### 3.5 `fetch_material_config`
+
+响应：
+
+```json
+{
+  "type": "fetch_material_config_return",
+  "config": {
+    "type": "OneClick",
+    "material": {"type": ["Shaded"], "resolution": "2K"},
+    "height": 100,
+    "align": "Bottom",
+    "voxel_condition_cfg": "Strict",
+    "voxel_condition_weight": 1,
+    "pcd_condition_uncertainty": 0,
+    "polygons": "Raw",
+    "quality": 18000,
+    "textTo": false,
+    "bypass": true,
+    "text": "",
+    "mode": "Brilliant",
+    "model": "obj"
+  },
+  "condition_type": "image"
+}
+```
+
+该接口必须返回面板最新配置，即使用户尚未 Generate。sidecar 启动后、首次面板同步前也必须有完整默认值。
+
+`config.model` 必须显式返回 `obj`（或经过实机能力 Gate 的 `fbx`/`stl`）。网页在字段缺失时会回退到 `usdz`，ZBrush v1 无法导入，因此缺失 `model` 是阻断性协议错误。v1 不返回 `simReadyOn` 或 `simAttributes`，避免网页进入 ZBrush 不支持的 SimReady 交互。
+
+### 3.6 `fetch_sim_ready`
+
+```json
+{
+  "type": "fetch_sim_ready",
+  "attributes": {}
+}
+```
+
+SimReady 是 Omniverse 专属扩展，不是 Blender/C4D/ZBrush 通用契约，而且网页存在 `attributes` 与 `data` 两种不一致请求结构。ZBrush v1 不声明 `simReadyOn`，收到任一种 `fetch_sim_ready` 时按未知事件返回，`data` 必须是原始请求 object：
+
+```json
+{
+  "type": "default",
+  "data": {
+    "type": "fetch_sim_ready",
+    "attributes": {}
+  }
+}
+```
+
+不得伪造 `fetch_sim_ready_return`，否则网页会误认为 ZBrush 已确认 SimReady 参数。
+
+### 3.7 `ping_client`
+
+端口探测把连接登记为 candidate。提交任务时，Bridge 对最近活动的 candidate 发送：
+
+```json
+{"type":"ping_client"}
+```
+
+只有收到以下严格响应，连接才保持 live：
+
+```json
+{"type":"ping_client_return","status":"ok"}
+```
+
+只有在可配置的短超时内（默认 500 ms）收到严格 `status: "ok"`，该连接才转为 live，并允许本次提交跳过“打开 Rodin 网页”。发送失败或超时必须移除该连接并使用系统默认 URL handler 打开 Rodin。网页通常会在约 100 ms 后自行发送 `fetch_task`；Bridge 不得把 100 ms 当作协议 SLA，也不得在 `ping_client_return` handler 中代替网页调用 `fetch_task`。
+
+### 3.8 非网页公开能力
+
+- `close_server` 禁止出现在公开 WebSocket handler 中，只能由带 token 的私有 control API 执行。
+- `query_sid_dead` 只在确认网页代码实际调用后才允许加入；sidecar 内部可以跟踪断开 session，但这不是 v1 公开承诺。
+- CLI 的 cancel/clear/status/result 等命令全部走私有 control API，不复用公开 WebSocket 事件。
+
+## 4. Task payload
+
+### 4.1 顶层
+
+```json
+{
+  "type": "image | bbox | voxel | pointCloud",
+  "id": "same-as-sid",
+  "prompt": "string",
+  "config": {},
+  "image": [],
+  "condition": {}
+}
+```
+
+规则：
+
+- 图片模式要求 1-8 张现有图片。
+- 文本模式要求非空 prompt，`image` 必须为空。
+- 非 image condition 要求当前 SubTool 成功导出。ZBrush host adapter 的源格式是 OBJ；`websocket-api.md` 把已确认的 `condition` 描述为 GLB 模型，因此 P0 必须用真实网页确认 OBJ 是否可直接消费。若网页只接受 GLB，sidecar 必须在创建 task 前完成确定性 OBJ -> GLB 转换，禁止把未经确认的 OBJ 发给网页。
+- `id` 必须和外层 `sid` 一致。
+
+### 4.2 Config 归一化
+
+| 字段 | 允许值/范围 | 默认 |
+| --- | --- | --- |
+| `type` | `OneClick`, `Manual` | `OneClick` |
+| `material.type` | 单项 `PBR` 或 `Shaded` | `Shaded` |
+| `material.resolution` | `1K`, `2K`, `4K` | `2K` |
+| `height` | `0..1000000` | `100` |
+| `align` | `Bottom`, `Center` | `Bottom` |
+| `voxel_condition_cfg` | `Strict`, `Rough` | `Strict` |
+| `voxel_condition_weight` | `0..1` | `1` |
+| `pcd_condition_uncertainty` | `0..0.05` | `0` |
+| `polygons` | `Quad`, `Raw` | `Raw` |
+| `quality` | `2000..100000` | `18000` |
+| `textTo` | boolean | `false` |
+| `bypass` | boolean | `true` |
+| `text` | string | empty |
+| `mode` | `Fast`, `Default`, `Detail`, `Smooth`, `Brilliant` | version-dependent |
+| `brilliant_mode` | Gen 2.5 effort enum | `gen-2.5-medium` |
+| `model` | baseline `obj`; capability-gated `fbx`, `stl` | `obj` |
+
+版本约束：
+
+- Gen 1.5 Fast 强制 1K；其他 Gen 1.5 mode 不允许 1K 时按既定规则提升。
+- Gen 2 使用 Brilliant，1K 提升到 2K。
+- Gen 2.5 强制 Brilliant、4K，并输出 `brilliant_mode`。
+- `model` 必须始终存在；不能依赖网页的 `usdz` fallback。
+- 字符串 `"false"` 必须解析为 false，不能使用语言默认 truthiness。
+- 未知 enum 使用稳定默认值；数值超界 clamp；NaN/Infinity 拒绝或回退默认。
+
+### 4.3 File payload
+
+兼容结构：
+
+```json
+{
+  "filename": "optional.ext",
+  "format": "ext",
+  "length": 123,
+  "md5": "hex",
+  "content": "data:<mime>;base64,..."
+}
+```
+
+验证顺序：
+
+1. 检查文件数、JSON 字符串长度和 Data URL 头。
+2. 规范化 `format` 为小写无点扩展名。
+3. 净化 `filename`，只保留 basename；检测到路径语义时直接拒绝。
+4. 以流式方式解码到 staging 文件，同时统计解码后大小和 SHA-256。
+5. 若 `md5` 存在，校验完整 Data URL 的 MD5 兼容值。
+6. 不信任 incoming `length`；当前网页发送结果时可能固定为 `0`，以实际解码长度为准。Bridge 发给网页的 input image/condition payload 则应填写完整 Data URL 的实际字符长度，以保持 C4D 参考行为。
+7. 至少存在一个 ZBrush 可导入模型后，才允许发布整个 asset。
+
+一个文件失败必须拒绝整个 asset，不能发布部分结果。
+
+## 5. 内部 host/sidecar 协议
+
+### 5.1 设计原则
+
+- ZScript 不解析 JSON。
+- 安装目录只读。
+- 一次只允许一个 active generation task，但网页直送队列可以积压。
+- staging 文件由 ZScript 完整写入后，才调用 sidecar CLI 快照。
+- daemon 是状态唯一写者；CLI 不直接更改数据库。
+
+### 5.2 CLI 命令
+
+命令行形式：
+
+```text
+rodin-bridge --host-version <version> --session <ZBrushInfo-7> <command>
+```
+
+首版命令集合：
+
+| command | 作用 |
+| --- | --- |
+| `ensure` | 启动或复用本会话 daemon |
+| `sync-config` | 快照面板配置，更新 `fetch_material_config` |
+| `preview` | 生成跨平台图片预览 |
+| `submit` | 快照输入并创建任务，必要时打开/唤醒网页 |
+| `cancel` | 跳过当前 active task |
+| `clear` | 清理当前 task/result，不清理网页直送 inbox |
+| `begin-import` | 锁定当前可导入资产并发布稳定文件 |
+| `ack-import` | 导入探测成功，消费/完成锁定资产 |
+| `fail-import` | 导入失败，解除锁但保留资产重试 |
+| `diagnose` | 生成去敏诊断摘要 |
+
+CLI 必须在有限超时内退出。CLI 无法连接 daemon 时，除 `ensure` 外的命令先自动执行 ensure 并重试一次。
+
+### 5.3 Host request staging
+
+建议稳定文件：
+
+```text
+host/request/
+  panel.ini
+  prompt.bin
+  images.list
+  condition.obj
+```
+
+`panel.ini` 使用 UTF-8、ASCII key、每行 `key=value`。ZScript 写出的 bool 只能是 `0` 或 `1`。未知 key 忽略并记录一次 debug 日志。
+
+`images.list` 每行一个绝对路径，最多 8 行。`prompt.bin` 由 sidecar 按 UTF-8 BOM、UTF-16 BOM、UTF-8 和平台 legacy code page 的顺序解码。解码失败必须向用户返回错误，不能静默替换成乱码后提交。
+
+`submit` 命令必须在持有 staging lock 时读取一致快照。读取完成后，原始 staging 文件可以保留用于 Retry；持久 task 必须拥有自己的不可变副本。
+
+### 5.4 ZScript 状态投影
+
+```text
+host/status/
+  bridge.txt
+  task.txt
+  current_sid.txt
+  import.txt
+  error.txt
+  preview.txt
+```
+
+所有文件使用 UTF-8，另可生成最长 255 字节的 ASCII fallback 供旧 ZScript Note 显示。
+
+`task.txt` 至少包含：
+
+```text
+status=pending
+sid=<sid>
+detail=Waiting for Rodin webpage
+revision=<monotonic integer>
+```
+
+marker 或文本投影必须通过临时文件加 rename 更新。ZScript 读到缺失/损坏投影时显示 unknown，并调用 `ensure`；禁止自行猜测 idle。
+
+### 5.5 稳定导入目录
+
+`begin-import` 成功后发布：
+
+```text
+assets/import-current/
+  RodinResult.obj | RodinResult.fbx | RodinResult.stl
+  RodinResult.mtl
+  RodinTexture.png | .jpg | .tif
+  ...other maps
+  manifest.ini
+```
+
+- 目录在 `ack-import` 前不可被下一项覆盖。
+- `fail-import` 保留同一 asset，并允许再次 `begin-import`。
+- 生成任务结果和网页直送资产具有独立所有权，但 Import Result 的优先级必须固定并写入 UI 文案。首版优先网页直送 active asset，其次当前生成结果。
+- `clear` 禁止删除网页直送 inbox。
+
+## 6. 状态机
+
+### 6.1 生成任务
+
+```text
+pending -> processing -> result_ready -> importing -> imported
+   |           |              |             |
+   +-----------+--------------+-------------+-> failed
+   +-----------+--------------+--------------> skipped
+   +-----------+-----------------------------> expired
+```
+
+约束：
+
+- terminal state 不可再次转换。
+- `send_model` 只允许 active SID 进入 `result_ready`。
+- 导入失败从 `importing` 回到 `result_ready`，并记录尝试次数。
+- `fetch_task` 只租赁 pending。
+- clear 是删除用户可见记录，不是另一个状态；必须写 audit log。
+
+Legacy 查询映射：
+
+| 内部状态 | legacy status |
+| --- | --- |
+| `pending` | `pending` |
+| `processing` | `processing` |
+| `result_ready`, `importing`, `imported` | `succeeded` |
+| `failed`, `expired` | `failed` |
+| `skipped` | `skipped` |
+| 不存在 | `not_found` |
+
+### 6.2 网页直送 inbox
+
+```text
+queued -> active -> importing -> consumed
+                    |
+                    +-> active (import failed)
+```
+
+- active 未消费时，新资产只能进入 queued。
+- active 目录缺失但数据库存在时，恢复流程必须重新发布同一项，不能跳到下一项。
+- 新资产验证失败不能影响 active 或 queued 项。
+- FIFO 顺序由数据库 sequence 决定，不依赖文件系统枚举顺序。
+
+## 7. 幂等、恢复与保留
+
+- 相同 SID 的第二个任务提交必须拒绝。
+- 同一 active SID 的相同结果重发可以按 payload SHA-256 幂等返回 OK。
+- 同一 SID 的不同结果重发必须拒绝，除非显式进入允许 replacement 的协议版本。
+- daemon 启动时必须检查 DB schema、未完成 staging、import lock、租约和资产目录。
+- DB migration 必须向前、可备份；无法识别的新 schema 必须拒绝降级启动。
+- 默认任务超时 2000 秒只适用于 active generation，不适用于等待用户导入的完整资产。
+- 已消费资产和日志按配置保留，清理不得触及 active、result_ready 或 importing 项。
+
+## 8. 协议测试要求
+
+协议实现必须包含以下 fixtures 和黑盒测试：
+
+- C4D 参考 TaskPayload 的逐字段 golden fixture。
+- `websocket-api.md` 四个主要时序的逐消息 golden fixture。
+- 无文件 `send_model` 探测返回兼容 Fail。
+- 有 SID、无 SID、未知 SID 三种路由。
+- `fetch_material_config.config.model` 始终为 ZBrush 可导入格式且缺失时测试失败。
+- Firefox/Safari OneClick fallback 按 connection 隔离，Chrome 连接不受影响。
+- `fetch_sim_ready` 原样包入 `default`；公开 socket 拒绝 `close_server`。
+- `ping_client_return.status` 只有严格等于 `ok` 才保持 live，失联连接不能抑制打开网页。
+- fragmented text + interleaved ping。
+- 未掩码客户端帧、binary frame、超限消息、非法 UTF-8。
+- Origin allowlist 接受与拒绝。
+- checksum mismatch、路径穿越、重复文件名、无可导入模型。
+- nested `pbr`/`shaded` 文件结构和普通数组结构。
+- 结果原子替换失败时旧结果保持完整。
+- inbox 重启恢复、ACK 提升、import fail 重试。
+- daemon 被 kill 后 CLI 自动恢复，任务 journal 不丢失。

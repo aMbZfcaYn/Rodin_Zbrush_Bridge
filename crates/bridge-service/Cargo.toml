@@ -1,0 +1,10 @@
+[package]
+name = "bridge-service"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bridge-protocol = { path = "../bridge-protocol" }
+bridge-storage = { path = "../bridge-storage" }
+
