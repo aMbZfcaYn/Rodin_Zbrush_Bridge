@@ -1,0 +1,25 @@
+{
+  "scenario": "simready_is_not_supported",
+  "provenance": [
+    "docs/websocket-api.md section 6",
+    "docs/PROTOCOL.md section 3.6"
+  ],
+  "messages": [
+    {
+      "direction": "browser_to_bridge",
+      "message": {"type": "fetch_sim_ready", "attributes": {}}
+    },
+    {
+      "direction": "bridge_to_browser",
+      "message": {"type": "default", "data": {"type": "fetch_sim_ready", "attributes": {}}}
+    },
+    {
+      "direction": "browser_to_bridge",
+      "message": {"type": "fetch_sim_ready", "data": {}}
+    },
+    {
+      "direction": "bridge_to_browser",
+      "message": {"type": "default", "data": {"type": "fetch_sim_ready", "data": {}}}
+    }
+  ]
+}

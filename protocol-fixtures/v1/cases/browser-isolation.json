@@ -1,0 +1,28 @@
+{
+  "scenario": "browser_compatibility_is_connection_scoped",
+  "provenance": [
+    "browser probe classification in current main bundle",
+    "C4D service behavior corrected by docs/PROTOCOL.md section 3.4"
+  ],
+  "connections": [
+    {
+      "id": "firefox-a",
+      "probe": {"type": "send_model", "data": {"browser": "Firefox"}},
+      "stored_task_type": "Manual",
+      "returned_task_type": "OneClick"
+    },
+    {
+      "id": "chrome-b",
+      "probe": {"type": "send_model", "data": {"browser": "Chrome"}},
+      "stored_task_type": "Manual",
+      "returned_task_type": "Manual"
+    },
+    {
+      "id": "safari-c",
+      "probe": {"type": "send_model", "data": {"browser": "Safari"}},
+      "stored_task_type": "Manual",
+      "returned_task_type": "OneClick"
+    }
+  ],
+  "invariant": "one connection cannot change another connection or the stored task"
+}

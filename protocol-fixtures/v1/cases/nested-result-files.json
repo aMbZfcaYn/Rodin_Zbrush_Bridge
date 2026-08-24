@@ -1,0 +1,67 @@
+{
+  "scenario": "nested_result_file_shapes",
+  "provenance": [
+    "legacy ZBrush payload flattening tests, used only for server-side shape compatibility",
+    "docs/PROTOCOL.md section 8"
+  ],
+  "cases": [
+    {
+      "name": "pbr_preferred_when_non_empty",
+      "request": {
+        "type": "send_model",
+        "data": {
+          "files": {
+            "pbr": [
+              {
+                "filename": "RodinResult.obj",
+                "format": "obj",
+                "length": 0,
+                "md5": "21f87ce8303148c18a02f5c8ff9835d1",
+                "content": "data:model/obj;base64,byBmaXh0dXJlCg=="
+              },
+              {
+                "filename": "basecolor.png",
+                "format": "png",
+                "length": 0,
+                "md5": "53c3e79521ae23dca7c5a40794d71628",
+                "content": "data:image/png;base64,cGJyCg=="
+              }
+            ],
+            "shaded": []
+          },
+          "location": [0, 0, 0]
+        }
+      },
+      "response": {"type": "send_model_return", "sid": null, "data": "OK"}
+    },
+    {
+      "name": "shaded_fallback",
+      "request": {
+        "type": "send_model",
+        "data": {
+          "files": {
+            "pbr": [],
+            "shaded": [
+              {
+                "filename": "RodinResult.obj",
+                "format": "obj",
+                "length": 0,
+                "md5": "21f87ce8303148c18a02f5c8ff9835d1",
+                "content": "data:model/obj;base64,byBmaXh0dXJlCg=="
+              },
+              {
+                "filename": "shaded.png",
+                "format": "png",
+                "length": 0,
+                "md5": "8b7cf6d297497e2fd9393c97d9ba9c12",
+                "content": "data:image/png;base64,c2hhZGVkCg=="
+              }
+            ]
+          },
+          "location": [0, 0, 0]
+        }
+      },
+      "response": {"type": "send_model_return", "sid": null, "data": "OK"}
+    }
+  ]
+}

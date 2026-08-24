@@ -1,0 +1,66 @@
+{
+  "scenario": "connection_and_direct_publish",
+  "provenance": [
+    "docs/websocket-api.md sections 3.1, 5, and 8.1",
+    "browser main bundle modules containing try_connect and file payload construction"
+  ],
+  "messages": [
+    {
+      "direction": "browser_to_bridge",
+      "message": {"type": "send_model", "data": {"browser": "Chrome"}}
+    },
+    {
+      "direction": "bridge_to_browser",
+      "message": {"type": "send_model_return", "sid": null, "data": "Fail"}
+    },
+    {
+      "direction": "browser_to_bridge",
+      "message": {"type": "fetch_material_config", "data": {}}
+    },
+    {
+      "direction": "bridge_to_browser",
+      "message": {
+        "type": "fetch_material_config_return",
+        "config": {
+          "type": "OneClick",
+          "material": {"type": ["Shaded"], "resolution": "2K"},
+          "height": 100,
+          "align": "Bottom",
+          "voxel_condition_cfg": "Strict",
+          "voxel_condition_weight": 1,
+          "pcd_condition_uncertainty": 0,
+          "polygons": "Raw",
+          "quality": 18000,
+          "textTo": false,
+          "bypass": true,
+          "text": "",
+          "mode": "Brilliant",
+          "model": "obj"
+        },
+        "condition_type": "image"
+      }
+    },
+    {
+      "direction": "browser_to_bridge",
+      "message": {
+        "type": "send_model",
+        "data": {
+          "files": [
+            {
+              "filename": "RodinResult.obj",
+              "format": "obj",
+              "length": 0,
+              "md5": "21f87ce8303148c18a02f5c8ff9835d1",
+              "content": "data:model/obj;base64,byBmaXh0dXJlCg=="
+            }
+          ],
+          "location": [0, 0, 0]
+        }
+      }
+    },
+    {
+      "direction": "bridge_to_browser",
+      "message": {"type": "send_model_return", "sid": null, "data": "OK"}
+    }
+  ]
+}

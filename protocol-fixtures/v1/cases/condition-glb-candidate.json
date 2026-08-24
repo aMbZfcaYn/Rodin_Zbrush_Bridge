@@ -1,0 +1,24 @@
+{
+  "scenario": "candidate_obj_to_glb_condition_output",
+  "status": "not_accepted_until_real_browser_obj_probe_is_resolved",
+  "provenance": [
+    "docs/IMPLEMENTATION_PLAN.md Gate P0 fallback requirement",
+    "docs/PROTOCOL.md section 4.1"
+  ],
+  "task_fragment": {
+    "type": "bbox",
+    "condition": {
+      "format": "glb",
+      "length": 38,
+      "md5": "e84270edcd0a2782c73eca962664aced",
+      "content": "data:model/gltf-binary;base64,Z2xiCg=="
+    }
+  },
+  "conversion_contract": {
+    "input": "single ZBrush-exported OBJ snapshot",
+    "output": "single binary GLB payload",
+    "determinism": "same normalized OBJ bytes and converter build produce identical GLB bytes",
+    "required_preservation": ["coordinates", "units", "uvs", "mesh_topology"],
+    "implementation_phase": "after Gate P0 selects GLB fallback"
+  }
+}

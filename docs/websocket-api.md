@@ -5,6 +5,14 @@
 > `query_sid_dead`/`close_server` 来自废弃的 legacy ZBrush 参考实现，不构成新实现的
 > 存储路径或公开控制 API 承诺。
 
+Phase 0 于 2026-08-24 复核了当前生产网页的 `asset-manifest.json`、主 bundle
+`/static/js/main.58980fa1.js` 和任务 bundle
+`/static/js/410.9a878aa8.chunk.js`（Sentry release
+`446fa47d0c7e674e115bc8f7b3c2ec96aebc8117`）。主 bundle 确认端口探测、
+`fetch_material_config`、`send_model` 及 `length: 0` 文件构造；任务 bundle 确认
+`fetch_task`、`ping_client` 和约 100 ms 后再次 `fetch_task` 的时序。可执行 fixtures
+位于 `protocol-fixtures/v1/`，证据和未关闭项见 [PHASE0_EVIDENCE.md](PHASE0_EVIDENCE.md)。
+
 本文档梳理 `src/utils/ws.ts` 中 `WebSocketClient` 与本机 DCC 插件 WebSocket
 服务端之间的通信操作。服务端行为参考：
 
@@ -23,8 +31,14 @@ DCC 插件中的本机 WebSocket 服务。
 ws://localhost:{port}
 ```
 
-Blender 参考服务端默认监听 `127.0.0.1:61863`，并可在 `61863-61873` 范围内寻找
-可用端口。前端还会根据不同 DCC 插件使用各自配置的端口。
+Blender 参考服务端默认监听 `127.0.0.1:61863`，旧参考实现曾在 `61863-61873`
+范围内寻找可用端口。2026-08-24 的当前网页实际从某产品基准端口尝试到“基准端口
++ 9”，即每个产品最多 10 次；Blender 为 `61863-61872`，而 `61873` 已是 Unity
+的基准端口。开发阶段按 2026-08-25 用户决策临时复用 Blender 产品通道，因此
+ZBrush Bridge 的开发期基准端口为 `61863`，发现窗口为 `61863-61872`。当前网页
+产品表仍没有 ZBrush，此决定不能描述为网页已正式分配 ZBrush 产品标识或端口。
+连接仍使用 `ws://localhost:{port}`；Bridge 只绑定 `127.0.0.1`。当前生产网页 Origin
+为 `https://hyper3d.ai`，其他开发 Origin 必须显式配置。
 
 所有业务消息均为 JSON 字符串，顶层使用 `type` 区分操作：
 
@@ -262,7 +276,7 @@ ZBrush Bridge 对无 SID 的有效 `send_model` 使用独立网页资产队列�
 | `prompt` | `string` | 提示词 |
 | `config` | `TaskConfig` | DCC 面板中的生成配置 |
 | `image` | `InputFilePayload[]` | 输入图片；文本生成模式下可能为空数组 |
-| `condition` | `InputFilePayload \| {}` | 可选 GLB 条件模型；无条件时为空对象 |
+| `condition` | `InputFilePayload \| {}` | 可选条件模型；无条件时为空对象。网页可接受格式按用户决定延期到完整测试确认 |
 
 `TaskConfig` 的已确认字段：
 
@@ -292,6 +306,12 @@ ZBrush Bridge 会把旧版扁平提交字段和新版嵌套 `config` 统一为�
 
 `InputFilePayload` 包含 `format`、`length`、`md5`、`content`。参考 Blender 服务端生成的
 输入图片没有 `filename`；前端会使用 `image_{index}.{format}` 作为回退文件名。
+
+当前任务 bundle 会把非空 `condition` 交给网页 3D 控制组件，并等待其 ready 事件，
+但静态代码不足以证明 OBJ 被成功解析。C4D 参考实现发送 FBX，旧文档示例描述 GLB；
+两者都不能替代 ZBrush OBJ 的真实网页消费测试。在该证据完成前，OBJ 和候选
+OBJ -> GLB fixture 均不得标记为网页已接受。按 2026-08-25 用户决定，该验证延期到
+完整测试，不阻止当前开发。
 
 服务端取出任务后会把它从待处理状态转为处理中。前端完成任务后以同一 `sid` 发送
 `send_model`，服务端据此将任务标记为成功。

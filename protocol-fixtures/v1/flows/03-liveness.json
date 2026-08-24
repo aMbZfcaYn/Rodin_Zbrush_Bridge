@@ -1,0 +1,13 @@
+{
+  "scenario": "liveness_and_task_wakeup",
+  "provenance": [
+    "docs/websocket-api.md sections 7 and 8.3",
+    "browser task bundle /static/js/410.9a878aa8.chunk.js"
+  ],
+  "messages": [
+    {"direction": "bridge_to_browser", "message": {"type": "ping_client"}},
+    {"direction": "browser_to_bridge", "message": {"type": "ping_client_return", "status": "ok"}},
+    {"direction": "browser_to_bridge", "timing": "approximately_100ms_not_an_sla", "message": {"type": "fetch_task"}},
+    {"direction": "bridge_to_browser", "message": {"type": "fetch_task_return", "task": null}}
+  ]
+}

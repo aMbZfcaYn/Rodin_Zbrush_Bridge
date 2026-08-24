@@ -20,12 +20,17 @@
 ### 2.1 连接
 
 - 服务只监听 `127.0.0.1`。
-- 默认扫描端口 `61863-61873`；固定端口可由用户配置。
+- 开发阶段按 2026-08-25 用户决策临时复用 Blender 产品通道，默认基准端口为
+  `61863`，发现窗口按当前网页行为固定为 `61863-61872`。`61873` 是当前 Unity
+  基准端口，不属于该窗口。固定端口可由用户配置，但要被当前 Blender 通道自动发现，
+  必须位于上述窗口内。稳定 ZBrush 产品标识按用户决定延期到当前开发完成后的官方
+  测试；此临时决策不构成正式 ZBrush 产品标识或端口分配。
 - 路径可以是 `/` 或 `/ws?id=<browser-session-id>`。
 - 客户端业务消息必须是 UTF-8 JSON object 文本帧。
 - 支持标准 fragment、Ping/Pong 和 Close；拒绝二进制业务消息。
 - 默认消息上限为 256 MiB，配置只能在编译期硬上限范围内调整。
-- HTTP Upgrade 必须校验 `Origin`。无 Origin 只允许由明确的开发配置开启。
+- HTTP Upgrade 必须校验 `Origin`。生产 allowlist 首版只包含
+  `https://hyper3d.ai`；其他 Origin 和无 Origin 只允许由明确的本地开发配置开启。
 
 ### 2.2 兼容响应原则
 
@@ -278,7 +283,11 @@ SimReady 是 Omniverse 专属扩展，不是 Blender/C4D/ZBrush 通用契约，�
 
 - 图片模式要求 1-8 张现有图片。
 - 文本模式要求非空 prompt，`image` 必须为空。
-- 非 image condition 要求当前 SubTool 成功导出。ZBrush host adapter 的源格式是 OBJ；`websocket-api.md` 把已确认的 `condition` 描述为 GLB 模型，因此 P0 必须用真实网页确认 OBJ 是否可直接消费。若网页只接受 GLB，sidecar 必须在创建 task 前完成确定性 OBJ -> GLB 转换，禁止把未经确认的 OBJ 发给网页。
+- 非 image condition 要求当前 SubTool 成功导出。ZBrush host adapter 的源格式是 OBJ；
+  当前网页任务代码确认会把非空 `condition` 交给 3D 控制组件，但尚无 OBJ 成功解析的
+  可追溯证据。按 2026-08-25 用户决定，该验证延期到完整测试；开发期间 OBJ 只能作为
+  未验证候选格式，不得声明网页已接受。完整测试必须先验证 OBJ；若网页只接受 GLB，
+  sidecar 必须在正式支持该流程前完成确定性 OBJ -> GLB 转换并冻结转换 fixture。
 - `id` 必须和外层 `sid` 一致。
 
 ### 4.2 Config 归一化

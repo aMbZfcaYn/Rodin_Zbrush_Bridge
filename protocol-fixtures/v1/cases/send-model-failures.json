@@ -1,0 +1,29 @@
+{
+  "scenario": "send_model_failures",
+  "provenance": [
+    "docs/websocket-api.md section 3",
+    "docs/PROTOCOL.md section 3.3"
+  ],
+  "cases": [
+    {
+      "name": "missing_files_probe",
+      "request": {"type": "send_model", "data": {"browser": "Chrome"}},
+      "response": {"type": "send_model_return", "sid": null, "data": "Fail"}
+    },
+    {
+      "name": "empty_files",
+      "request": {"type": "send_model", "data": {"files": []}},
+      "response": {"type": "send_model_return", "sid": null, "data": "Fail"}
+    },
+    {
+      "name": "active_sid_content_failure",
+      "request": {"type": "send_model", "data": {"sid": "phase0-task-001", "files": [{}]}},
+      "response": {"type": "send_model_return", "sid": "phase0-task-001", "data": "Fail"}
+    },
+    {
+      "name": "unknown_sid_rejected",
+      "request": {"type": "send_model", "data": {"sid": "unknown-sid", "files": [{}]}},
+      "response": {"type": "send_model_return", "sid": "unknown-sid", "data": "Fail"}
+    }
+  ]
+}

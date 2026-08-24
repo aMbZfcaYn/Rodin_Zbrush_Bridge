@@ -48,21 +48,32 @@ ZScript ----private contract----> executable
 
 ### Phase 0：冻结兼容协议
 
+当前状态：**Gate P0 已满足开发准入，含两项用户批准的延期验证**。仓库内 fixtures、
+契约校验和开发期端口决策已完成；condition 真实消费延期到完整测试，稳定 ZBrush
+产品标识延期到当前开发完成后的官方测试。两项延期不阻止后续开发，但在取得证据前
+不得声明正式支持或满足发布 Gate。逐项证据见 [PHASE0_EVIDENCE.md](PHASE0_EVIDENCE.md)。
+
 工作：
 
 - 以 [websocket-api.md](websocket-api.md) 为公开线协议事实来源，从其四个时序生成 golden fixtures。
 - 用 C4D 实现和旧 ZBrush 测试补充服务端状态语义，不引入网页未调用的公开 handler。
 - 固化 `send_model`、`fetch_task`、`fetch_material_config`、`ping_client` 和 task config；`fetch_sim_ready` 明确返回 `default`。
 - 固化端口范围、Origin、每连接 Firefox/Safari 兼容分支、`length=0` incoming 行为和 nested file shape。
-- 用实际网页确认 ZBrush OBJ condition 可被消费；若只接受文档确认的 GLB，则冻结 OBJ -> GLB 转换输出 fixture。
-- 与网页团队确认 ZBrush 的端口发现和产品标识；确认前继续兼容 `61863-61873` 扫描。
+- 用实际网页确认 ZBrush OBJ condition 可被消费；若只接受文档确认的 GLB，则冻结
+  OBJ -> GLB 转换输出 fixture。按 2026-08-25 用户决定，验证延期到完整测试；取得
+  证据前保持未验证，但不阻止后续开发。
+- 开发阶段按 2026-08-25 用户决策复用 Blender 产品通道：基准端口为 `61863`，按
+  当前网页行为扫描 `61863-61872`。稳定 ZBrush 产品标识延期到当前开发完成后的
+  官方测试；Blender 通道复用不能描述为正式 ZBrush 端口分配。
 
-Gate P0：
+Gate P0（开发准入）：
 
 - fixtures 可以独立描述所有首版网页消息，不依赖 C4D Python class。
 - `fetch_material_config` fixture 必须包含 `config.model = obj`，并且不包含 SimReady 开关。
 - 空 `send_model` 探测、无任务响应、失败响应和 `default` 必须逐字段匹配新增文档。
-- condition 的网页可接受格式必须有真实网页证据，不能只通过旧插件单元测试关闭。
+- condition 的网页可接受格式最终必须有真实网页证据，不能只通过旧插件单元测试
+  声明支持。该验证和稳定 ZBrush 产品标识已由用户批准延期，不阻止开发准入，但在
+  完整/官方测试前保持未验证。
 - 未确认字段明确标记为 optional，不能靠猜测加入 required schema。
 
 ### Phase 1：纯 domain/storage 核心

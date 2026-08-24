@@ -1,0 +1,154 @@
+{
+  "fixture_version": 1,
+  "protocol": "rodin.zbrush.public/v1",
+  "gate_status": "passed_for_development_with_deferred_validations",
+  "gate_policy": {
+    "source": "user_decision_2026-08-25",
+    "development_progression": "allowed",
+    "official_support_and_release": "blocked_until_deferred_validations_pass",
+    "deferred_validations": [
+      "condition_real_browser_consumption_in_full_test",
+      "stable_zbrush_product_identity_in_post_development_official_test"
+    ]
+  },
+  "browser_snapshot": {
+    "observed_on": "2026-08-24",
+    "workspace_url": "https://hyper3d.ai/workspace/rodin",
+    "asset_manifest_url": "https://hyper3d.ai/asset-manifest.json",
+    "main_bundle": "/static/js/main.58980fa1.js",
+    "task_bundle": "/static/js/410.9a878aa8.chunk.js",
+    "release": "446fa47d0c7e674e115bc8f7b3c2ec96aebc8117",
+    "observed_addon_titles": [
+      "Blender",
+      "Unreal",
+      "Unity",
+      "Godot",
+      "C4D",
+      "Maya",
+      "OV/Isaac",
+      "3dMax",
+      "Rhino"
+    ]
+  },
+  "connection": {
+    "browser_host": "localhost",
+    "bridge_bind": "127.0.0.1",
+    "allowed_origins": ["https://hyper3d.ai"],
+    "development_origins": "explicit_local_configuration_only",
+    "development_port_assignment": {
+      "source": "user_decision_2026-08-25",
+      "temporary_product_lane": "blender",
+      "base_port": 61863,
+      "first": 61863,
+      "last": 61872,
+      "attempts": 10,
+      "status": "temporary_development_only",
+      "formal_zbrush_assignment": "deferred_to_post_development_official_test"
+    },
+    "observed_browser_scan": {
+      "algorithm": "base_port_through_base_port_plus_9",
+      "attempts": 10,
+      "blender_base_port": 61863,
+      "blender_last_attempt": 61872
+    },
+    "zbrush_product_entry": "absent_from_current_browser_plugin_table"
+  },
+  "events": {
+    "send_model": {
+      "direction": "browser_to_bridge",
+      "required": ["type", "data"],
+      "optional": ["sid", "data.browser", "data.sid", "data.files", "data.location"],
+      "response": "send_model_return"
+    },
+    "fetch_task": {
+      "direction": "browser_to_bridge",
+      "required": ["type"],
+      "optional": [],
+      "response": "fetch_task_return"
+    },
+    "fetch_material_config": {
+      "direction": "browser_to_bridge",
+      "required": ["type"],
+      "optional": ["data"],
+      "response": "fetch_material_config_return"
+    },
+    "fetch_sim_ready": {
+      "direction": "browser_to_bridge",
+      "required": ["type"],
+      "optional": ["attributes", "data"],
+      "response": "default"
+    },
+    "ping_client": {
+      "direction": "bridge_to_browser",
+      "required": ["type"],
+      "optional": [],
+      "response": "ping_client_return"
+    }
+  },
+  "publicly_forbidden_events": [
+    "close_server",
+    "clear_task",
+    "cancel",
+    "status",
+    "query_sid_dead",
+    "query_task_status",
+    "fetch_task_result"
+  ],
+  "file_payload": {
+    "required": ["format", "length", "content"],
+    "optional": ["filename", "md5"],
+    "incoming_length_semantics": "browser_currently_sends_zero; bridge_must_measure_decoded_content",
+    "result_shapes": ["array", "object.pbr", "object.shaded"]
+  },
+  "task_payload": {
+    "required": ["type", "id", "prompt", "config", "image", "condition"],
+    "optional": ["mode"],
+    "condition_file_fields": {
+      "required": ["format", "length", "content"],
+      "optional": ["filename", "md5"]
+    }
+  },
+  "task_config": {
+    "bridge_normalized_required": [
+      "type",
+      "material",
+      "height",
+      "align",
+      "voxel_condition_cfg",
+      "voxel_condition_weight",
+      "pcd_condition_uncertainty",
+      "polygons",
+      "quality",
+      "textTo",
+      "bypass",
+      "text",
+      "mode",
+      "model"
+    ],
+    "browser_optional": ["brilliant_mode", "model"],
+    "model_baseline": "obj",
+    "simready_fields": "absent"
+  },
+  "fetch_material_config_response": {
+    "required": ["type", "config", "config.model", "condition_type"],
+    "forbidden": ["config.simReadyOn", "config.simAttributes"]
+  },
+  "browser_compatibility": {
+    "compatible_browsers": ["Firefox", "Safari"],
+    "task_copy_override": "config.type=OneClick",
+    "scope": "connection"
+  },
+  "condition_policy": {
+    "obj_status": "deferred_to_full_test_non_blocking_for_development",
+    "deferral_source": "user_decision_2026-08-25",
+    "fallback_status": "candidate_glb_fixture_only",
+    "candidate_fixture": "cases/condition-glb-candidate.json",
+    "full_test_requirements": [
+      "record_web_release_browser_os_time_and_port",
+      "return_minimal_valid_obj_condition_over_real_loopback_websocket",
+      "observe_three_controller_ready_and_task_progression",
+      "retry_equivalent_glb_only_if_obj_fails",
+      "retain_redacted_reproducible_evidence_without_user_content_or_tokens"
+    ]
+  }
+}

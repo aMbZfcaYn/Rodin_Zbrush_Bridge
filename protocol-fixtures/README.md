@@ -1,16 +1,17 @@
 # Protocol Fixtures
 
-Phase 0 stores Rodin browser compatibility fixtures in this directory.
+`v1/` freezes the first ZBrush Bridge browser contract without importing a
+C4D or legacy ZBrush implementation. Each JSON file contains exact wire
+messages and provenance. `v1/contract.json` separates browser-observed fields,
+Bridge-required fields, and optional compatibility fields.
 
-Fixtures must be derived from `docs/websocket-api.md` and verified browser behavior. They must not be copied blindly from a reference plugin or expanded with handlers that the webpage does not call.
+Run the dependency-free validator from the repository root:
 
-Each scenario should preserve exact request and response JSON plus a short provenance note. At minimum, Phase 0 must cover:
+```powershell
+pwsh -NoProfile -File protocol-fixtures/validate.ps1
+```
 
-- `send_model` connection probe and asset submission;
-- `fetch_task` with and without a task;
-- `fetch_material_config` with explicit `config.model = "obj"`;
-- `fetch_sim_ready` falling through to `default`;
-- `ping_client` and strict `ping_client_return.status = "ok"`.
-
-No golden payload is included in the repository scaffold because protocol values must be established as part of Gate P0.
-
+The fixtures and explicit user-approved deferrals satisfy the Phase 0
+development-entry gate; they are not evidence of formal browser compatibility.
+See [Phase 0 evidence](../docs/PHASE0_EVIDENCE.md) for validations deferred to
+full and official testing.
