@@ -9,3 +9,11 @@ workspace = true
 
 [dependencies]
 bridge-service = { path = "../bridge-service", version = "=0.0.0" }
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+bridge-domain = { path = "../bridge-domain", version = "=0.0.0" }
+bridge-storage = { path = "../bridge-storage", version = "=0.0.0" }
+futures-util.workspace = true
+tokio-tungstenite.workspace = true

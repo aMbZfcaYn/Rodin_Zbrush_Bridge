@@ -10,7 +10,7 @@ use std::io;
 pub use payload::{IncomingFile, StorageLimits};
 pub use store::{
     InboxRecord, PublishOutcome, RecoveryReport, RetentionPolicy, RetentionReport, Store,
-    TaskRecord,
+    StoreStats, TaskRecord,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +43,7 @@ pub enum StorageError {
     Database(rusqlite::Error),
     SchemaTooNew { found: u32, supported: u32 },
     InvalidSid,
+    InvalidTaskPayload,
     DuplicateSid,
     ActiveTaskExists,
     UnknownTask,
@@ -73,6 +74,7 @@ impl fmt::Display for StorageError {
                 "database schema {found} is newer than supported schema {supported}"
             ),
             Self::InvalidSid => formatter.write_str("task SID is invalid"),
+            Self::InvalidTaskPayload => formatter.write_str("task payload is invalid"),
             Self::DuplicateSid => formatter.write_str("task SID already exists"),
             Self::ActiveTaskExists => {
                 formatter.write_str("an active generation task already exists")

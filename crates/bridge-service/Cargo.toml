@@ -8,5 +8,21 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+axum.workspace = true
 bridge-protocol = { path = "../bridge-protocol", version = "=0.0.0" }
 bridge-storage = { path = "../bridge-storage", version = "=0.0.0" }
+bytes.workspace = true
+futures-util.workspace = true
+getrandom.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+tokio.workspace = true
+webbrowser.workspace = true
+
+[dev-dependencies]
+tokio-tungstenite.workspace = true

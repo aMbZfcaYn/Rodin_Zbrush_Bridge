@@ -20,7 +20,7 @@ use crate::{
     FaultInjector, FaultPoint, IncomingFile, NoFaults, Result, StorageError, StorageLimits,
 };
 
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskRecord {
@@ -41,6 +41,14 @@ pub struct InboxRecord {
     pub sequence: u64,
     pub relative_dir: String,
     pub payload_sha256: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoreStats {
+    pub tasks: u64,
+    pub active_tasks: u64,
+    pub inbox_items: u64,
+    pub ready_inbox_items: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,7 +159,21 @@ impl Store {
         config: &TaskConfig,
         now: u64,
     ) -> Result<()> {
+        self.create_task_with_payload(sid, condition_type, config, "{}", now)
+    }
+
+    pub fn create_task_with_payload(
+        &mut self,
+        sid: &str,
+        condition_type: ConditionType,
+        config: &TaskConfig,
+        payload: &str,
+        now: u64,
+    ) -> Result<()> {
         validate_sid(sid)?;
+        if payload.is_empty() || payload.len() > 256 * 1024 * 1024 {
+            return Err(StorageError::InvalidTaskPayload);
+        }
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -179,6 +201,10 @@ impl Store {
             params![sid, condition_type_text(condition_type), to_i64(now)?],
         )?;
         insert_config(&transaction, sid, config)?;
+        transaction.execute(
+            "INSERT INTO task_payloads (sid, payload) VALUES (?1, ?2)",
+            params![sid, payload],
+        )?;
         transaction.commit()?;
         Ok(())
     }
@@ -209,6 +235,54 @@ impl Store {
             )
             .optional()
             .map_err(Into::into)
+    }
+
+    pub fn task_payload(&self, sid: &str) -> Result<Option<String>> {
+        self.connection
+            .query_row(
+                "SELECT payload FROM task_payloads WHERE sid = ?1",
+                [sid],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn stats(&self) -> Result<StoreStats> {
+        let tasks = self
+            .connection
+            .query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get::<_, i64>(0))?;
+        let active_tasks = self.connection.query_row(
+            "SELECT COUNT(*) FROM tasks
+             WHERE state IN ('pending', 'processing', 'result_ready', 'importing')",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?;
+        let inbox_items = self.connection.query_row(
+            "SELECT COUNT(*) FROM assets WHERE owner_kind = 'inbox'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?;
+        let ready_inbox_items = self.connection.query_row(
+            "SELECT COUNT(*) FROM assets
+             WHERE owner_kind = 'inbox' AND inbox_state IN ('active', 'importing')",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?;
+        Ok(StoreStats {
+            tasks: from_i64(tasks)?,
+            active_tasks: from_i64(active_tasks)?,
+            inbox_items: from_i64(inbox_items)?,
+            ready_inbox_items: from_i64(ready_inbox_items)?,
+        })
+    }
+
+    pub fn checkpoint(&self) -> Result<()> {
+        self.connection.execute_batch(
+            "PRAGMA wal_checkpoint(TRUNCATE);
+             PRAGMA optimize;",
+        )?;
+        Ok(())
     }
 
     pub fn lease_next(
@@ -963,6 +1037,16 @@ fn migrate(connection: &Connection) -> Result<()> {
                 SELECT sid, created_at FROM tasks;
             INSERT OR IGNORE INTO task_sid_tombstones (sid, recorded_at)
                 SELECT subject, created_at FROM audit_log WHERE event = 'task_cleared';",
+        )?;
+    }
+    if version < 3 {
+        transaction.execute_batch(
+            "CREATE TABLE IF NOT EXISTS task_payloads (
+                sid TEXT PRIMARY KEY NOT NULL REFERENCES tasks(sid) ON DELETE CASCADE,
+                payload TEXT NOT NULL CHECK (length(payload) > 0)
+            );
+            INSERT OR IGNORE INTO task_payloads (sid, payload)
+                SELECT sid, '{}' FROM tasks;",
         )?;
     }
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -2433,5 +2517,37 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(integrity, "ok");
         assert!(!foreign_key_violation);
+    }
+
+    #[test]
+    fn task_payload_and_stats_survive_restart() {
+        let root = TestRoot::new("task-payload");
+        let payload = r#"{"type":"image","id":"payload-sid","prompt":"","config":{},"image":[],"condition":{}}"#;
+        let mut store = Store::open(&root.0, 10).expect("open store");
+        store
+            .create_task_with_payload(
+                "payload-sid",
+                ConditionType::Image,
+                &TaskConfig::default(),
+                payload,
+                10,
+            )
+            .expect("create task with payload");
+        assert_eq!(
+            store.stats().expect("read stats"),
+            StoreStats {
+                tasks: 1,
+                active_tasks: 1,
+                inbox_items: 0,
+                ready_inbox_items: 0,
+            }
+        );
+        drop(store);
+
+        let store = Store::open(&root.0, 11).expect("reopen store");
+        assert_eq!(
+            store.task_payload("payload-sid").expect("read payload"),
+            Some(payload.to_owned())
+        );
     }
 }
