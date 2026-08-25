@@ -284,7 +284,8 @@ SimReady 是 Omniverse 专属扩展，不是 Blender/C4D/ZBrush 通用契约，�
 规则：
 
 - 图片模式要求 1-8 张现有图片。
-- 文本模式要求非空 prompt，`image` 必须为空。
+- 文本模式要求非空 prompt，`image` 必须为空；顶层 `prompt` 和 `config.text` 必须携带
+  同一份 trim 后文本，不得把其中任一字段固定为空字符串。
 - 非 image condition 要求当前 SubTool 成功导出。ZBrush host adapter 的源格式是 OBJ；
   当前网页任务代码确认会把非空 `condition` 交给 3D 控制组件，但尚无 OBJ 成功解析的
   可追溯证据。按 2026-08-25 用户决定，该验证延期到完整测试；开发期间 OBJ 只能作为
@@ -380,9 +381,12 @@ rodin-bridge --root <absolute-session-root> --host-version <version> <command>
 ZScript 应优先对包含文件名的完整 `ZPLUGINDATA_RodinBridge/...` 路径执行
 `FileNameResolvePath`。若当前 2026.1+ 宿主仍无法以该路径看到 sidecar 已发布的
 `bridge.txt`，允许从已验证的标准只读安装位置
-`<Asset Directory>/ZStartup/ZPlugs64/RodinBridgeData/` 通过相对路径解析同一
-`<Asset Directory>/PluginData/RodinBridge/`。该兼容分支只能用于得到相同的官方可写
-目录，不得回退到安装目录写入，也不得接受非标准安装布局。
+`<Asset Directory>/ZStartup/ZPlugs64/RodinBridgeData/` 剥离固定安装后缀，再拼出同一
+`<Asset Directory>/PluginData/RodinBridge/` 的规范化绝对路径。2026.2.1 实机表明，
+`FileNameResolvePath` 可能保留输入中的父目录跳转；即使后续实测把 staging 写入失败定位
+为扩展名兼容问题，写入目标仍必须保持规范化，禁止保留 `..` 路径组件。该分支只能在
+sidecar 已通过标准安装布局校验并发布 `bridge.txt` 后用于官方可写目录；不得回退到安装
+目录写入，也不得接受非标准安装布局。
 
 旧版的 `--root` 必须是由版本保护分支解析出的官方可写目录下的本次 session 根目录，
 不得指向插件安装目录或 `RodinBridgeData/`。CLI 可以从该 root 的最后一个路径组件取得
@@ -395,9 +399,10 @@ ZScript 应优先对包含文件名的完整 `ZPLUGINDATA_RodinBridge/...` 路�
 | `ensure` | 启动或复用本会话 daemon |
 | `open` | 唤醒已连接网页，未连接时使用系统默认 URL handler 打开 Rodin |
 | `status` | 刷新只读状态投影，不直接更改任务或队列状态 |
-| `sync-config` | 快照面板配置，更新 `fetch_material_config` |
-| `preview` | 生成跨平台图片预览 |
+| `sync-config` | 显式快照面板配置，供兼容/诊断调用；正常 ZScript 点击由 daemon staging observer 更新 `fetch_material_config` |
+| `preview` | 显式生成固定 `preview.png`，供兼容/诊断调用；正常 ZScript 点击由 daemon staging observer 异步生成 |
 | `submit` | 快照输入并创建任务，必要时打开/唤醒网页 |
+| `retry` | 从最近一个已终结 task 的持久化 payload 派生新 SID 和新 task |
 | `cancel` | 跳过当前 active task |
 | `clear` | 清理当前 task/result，不清理网页直送 inbox |
 | `begin-import` | 锁定当前可导入资产并发布稳定文件 |
@@ -406,6 +411,11 @@ ZScript 应优先对包含文件名的完整 `ZPLUGINDATA_RodinBridge/...` 路�
 | `diagnose` | 生成去敏诊断摘要 |
 
 CLI 必须在有限超时内退出。CLI 无法连接 daemon 时，除 `ensure` 外的命令先自动执行 ensure 并重试一次。
+`ensure` 在当前 session 启动或复用前，会检查同一 `sessions/` 目录下的其他 RodinBridge
+session；只有在其健康、任务投影明确为 `idle` 且能通过私有 control token 完成关闭时才回收，
+保留有活动任务的 session 及其数据。这样网页按公开端口探测时不会优先连接已无任务的旧 daemon。
+Windows 发布二进制必须使用 GUI subsystem，避免 ZScript 每次 `ShellExecute` 短命令时创建
+可见控制台窗口；用户可见错误继续通过去敏状态投影和 ZPlugin Note 呈现。
 
 ### 5.3 Host request staging
 
@@ -415,15 +425,34 @@ CLI 必须在有限超时内退出。CLI 无法连接 daemon 时，除 `ensure` 
 host/request/
   panel.ini
   prompt.bin
-  images.list
+  images.txt
   condition.obj
+  preview.txt
 ```
 
-`panel.ini` 使用 UTF-8、ASCII key、每行 `key=value`。ZScript 写出的 bool 只能是 `0` 或 `1`。未知 key 忽略并记录一次 debug 日志。
+`panel.ini` 使用 UTF-8、ASCII key、每行 `key=value`。ZScript 写出的 bool 只能是 `0` 或 `1`。未知 key 忽略并记录一次 debug 日志。文本 staging 不写 C 字符串终止 NUL；为兼容已加载的旧 ZScript，sidecar 可以移除文件末尾连续 NUL，但必须拒绝正文中嵌入的 NUL。
 
-`images.list` 每行一个绝对路径，最多 8 行。`prompt.bin` 由 sidecar 按 UTF-8 BOM、UTF-16 BOM、UTF-8 和平台 legacy code page 的顺序解码。解码失败必须向用户返回错误，不能静默替换成乱码后提交。
+`images.txt` 每行一个绝对路径，最多 8 行。`preview.txt` 保存当前预览图片的绝对路径。
+ZScript 在图片槽位改变时删除旧 `preview.png` 并写入 `preview.txt`；预览按钮只显示已经完成的
+缓存，缓存尚未完成时提示用户稍后重试，不得把异步请求已写入误报为生成成功。daemon 必须以
+有界频率观察本 session 的 `panel.ini` 与 `preview.txt`：有效 panel 更新内存配置，有效 preview
+请求生成固定缓存。只有连续两次采样均未变化的文件版本才可应用；读取到部分写入或非法 staging
+时忽略本次观察并等待下一次稳定内容；同一版本不得重复解析或生成。observer 不得
+修改任务、SID、SQLite 或公开协议状态。该 observer 属于 sidecar，不得在 ZScript 中实现轮询。
+Windows 11 / ZBrush 2026.2.1 实机表明，ZScript `MemSaveToFile` 无法创建 `.list` 和 `.path`
+自定义四字符扩展名 staging 文件，而同目录下 `.ini`、`.bin`、`.txt` 可正常写入；host
+request 文件因此只使用该宿主已验证的扩展名。`prompt.bin` 由 sidecar 按 UTF-8 BOM、
+UTF-16 BOM、UTF-8 和平台 legacy code page 的顺序解码。解码失败必须向用户返回错误，
+不能静默替换成乱码后提交。
 
-`submit` 命令必须在持有 staging lock 时读取一致快照。读取完成后，原始 staging 文件可以保留用于 Retry；持久 task 必须拥有自己的不可变副本。
+`submit` 命令必须在持有 staging lock 时读取一致快照，并在 daemon 已启动后把完整 task
+发布为 session `staging/` 下的原子 JSON 快照。control API 只传递经过单路径组件校验的
+快照名，daemon 读取后删除该临时文件，并把 payload 持久化到 SQLite。原始
+`host/request/` 文件可以继续被面板改写；`retry` 只能读取最近已终结 task 的 SQLite
+payload 和 config、替换为新 SID 后创建新 task，禁止重新读取 `host/request/`。
+
+daemon 启动时可以从完整有效的 `panel.ini` 恢复最近面板配置；文件缺失或损坏时使用完整
+默认配置。无论恢复或同步结果如何，`model` 都固定归一化为 `obj`，且不产生 SimReady 字段。
 
 ### 5.4 ZScript 状态投影
 
@@ -449,6 +478,8 @@ revision=<monotonic integer>
 ```
 
 marker 或文本投影必须通过临时文件加 rename 更新。ZScript 读到缺失/损坏投影时显示 unknown，并调用 `ensure`；禁止自行猜测 idle。
+`error.txt` 由短生命周期 CLI 命令拥有：失败命令原子写入，下一次成功 CLI 命令清除。
+daemon 的连接、心跳或普通状态刷新不得清除该文件，否则在线网页会掩盖宿主提交失败的原因。
 
 ### 5.5 稳定导入目录
 
@@ -458,7 +489,8 @@ marker 或文本投影必须通过临时文件加 rename 更新。ZScript 读到
 assets/import-current/
   RodinResult.obj | RodinResult.fbx | RodinResult.stl
   RodinResult.mtl
-  RodinTexture.png | .jpg | .tif
+  texture.txt
+  RodinTexture-<asset_id>.png | .jpg | .tif
   ...other maps
   manifest.ini
 ```
@@ -467,6 +499,17 @@ assets/import-current/
 - `fail-import` 保留同一 asset，并允许再次 `begin-import`。
 - 生成任务结果和网页直送资产具有独立所有权，但 Import Result 的优先级必须固定并写入 UI 文案。首版优先网页直送 active asset，其次当前生成结果。
 - `clear` 禁止删除网页直送 inbox。
+- OBJ 宿主导入先选择 ZBrush 内置 `Tool:PolyMesh3D`，再执行 `Tool:Import`；`Mesh3DGet`
+  的返回值只能作为命令状态，点数必须通过输出变量读取。只有导入后点数大于零且
+  Tool/SubTool/点数探测相对该基准发生变化，才允许应用颜色贴图。
+- `texture.txt` 只包含 `none` 或 sidecar 生成的唯一颜色贴图文件名。文件名由固定前缀、
+  数据库 asset ID 和受支持扩展名组成；ZScript 必须拒绝路径分隔符、父目录、异常长度、
+  非固定前缀或不存在的文件。marker 缺失必须视为 sidecar/host adapter 版本不匹配并
+  `fail-import`，禁止回退到跨资产复用的固定 `RodinTexture.<ext>`。不同资产不得复用同一
+  Texture palette 名称。
+- 有颜色贴图时，ZScript 必须通过唯一的 `PopUp:<title>` 项把本次导入贴图绑定到当前
+  SubTool，并确认 `Texture On` 已启用；模型或颜色贴图任一验证失败都必须发送
+  `fail-import` 并保留资产，只有全部适用验证通过后才允许发送 `ack-import`。
 
 ## 6. 状态机
 

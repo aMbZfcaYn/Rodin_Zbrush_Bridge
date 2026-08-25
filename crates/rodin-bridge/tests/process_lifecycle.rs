@@ -13,6 +13,24 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
 
+#[cfg(windows)]
+#[test]
+fn windows_binary_uses_the_gui_subsystem() {
+    let image = fs::read(binary()).expect("read rodin-bridge executable");
+    let pe_offset = u32::from_le_bytes(image[0x3c..0x40].try_into().unwrap()) as usize;
+    assert_eq!(&image[pe_offset..pe_offset + 4], b"PE\0\0");
+    let optional_header = pe_offset + 4 + 20;
+    let subsystem = u16::from_le_bytes(
+        image[optional_header + 68..optional_header + 70]
+            .try_into()
+            .unwrap(),
+    );
+    assert_eq!(
+        subsystem, 2,
+        "Windows GUI subsystem prevents console flashes"
+    );
+}
+
 static PROCESS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn process_test_guard() -> tokio::sync::MutexGuard<'static, ()> {
@@ -296,6 +314,37 @@ async fn ensure_reuses_matching_build_and_gracefully_replaces_mismatch() {
     .await
     .expect("shutdown replacement");
     wait_process_exit(replaced.pid).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ensure_reclaims_idle_sibling_before_binding_public_port() {
+    let _guard = process_test_guard().await;
+    let parent = TestRoot::new("sibling-parent");
+    let old_root = parent.0.join("old-session");
+    let new_root = parent.0.join("new-session");
+    fs::create_dir_all(&old_root).expect("create old session");
+    fs::create_dir_all(&new_root).expect("create new session");
+
+    assert!(run_ensure(old_root.clone()).await.success());
+    let old = wait_descriptor(&old_root, None).await;
+    assert!(fs::read_to_string(old_root.join("host/status/task.txt"))
+        .expect("old task projection")
+        .contains("status=idle"));
+
+    assert!(run_ensure(new_root.clone()).await.success());
+    let current = wait_descriptor(&new_root, None).await;
+    assert_ne!(current.pid, old.pid);
+    assert_eq!(current.public_port, old.public_port);
+    wait_process_exit(old.pid).await;
+
+    send_control(
+        &current,
+        &json!({"command":"shutdown"}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("shutdown current daemon");
+    wait_process_exit(current.pid).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

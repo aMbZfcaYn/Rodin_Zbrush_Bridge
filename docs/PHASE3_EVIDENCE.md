@@ -106,10 +106,43 @@ Directory 的 `PluginData/RodinBridge/`，不向安装目录写入。最终复�
 正常、网页通过测试端口连接，Status 能显示 `ready`。用户随后完成关闭 ZBrush、sidecar
 退出及重新启动恢复的生命周期测试；当前重启后的 ZBrush 和 sidecar 均在运行。
 
-当前仍未执行安装目录前后文件清单/哈希对比、真实 `Tool:Import`、颜色贴图应用、缺失或
-签名失败时的 ZBrush 稳定性测试。
+当前仍未执行安装目录前后文件清单/哈希对比、颜色贴图成功应用、缺失或签名失败时的
+ZBrush 稳定性测试。真实 `Tool:Import` 已执行，但导入成功探测尚待修正版 `.zsc` 复测。
+本次实机复测确认导入目录中的 `RodinTexture.png` 已完整发布。首次修正了纹理标题处理，
+随后 session `4370` 的复测进一步确认 OBJ 已被 ZBrush 导入，但插件仍提示无法验证，且贴图
+例程没有执行。根因是 ZScript 把 `Mesh3DGet` 的返回状态误当作点数；按 ZBrush 2022 命令
+基线改为输出变量后，导入前先选择内置 `Tool:PolyMesh3D` 作为可重复验证的基准。纹理标题
+现在只在末字符确为句点时剥离，兼容不同版本的 `IGetTitle` 返回形式。源码和静态回归断言
+已更新，但新的 `.zsc` 尚未由 ZBrush 2026.2.1 实机重新编译和复测，因此 OBJ/颜色贴图 Gate
+仍保持 Retest，不能记为通过。
 本轮运行自动化时，活动 ZBrush 进程占用 `61863`，因此无法同时预占 `61863-61872` 复跑
 全端口耗尽用例；该用例须在关闭 ZBrush 后重跑。
+
+session `4424` 的多轮生成复测保留了两个不同结果资产：第一份包含 PBR 贴图组，第二份
+包含另一张 `shaded.png`，文件哈希不同，且 task/import 投影已经进入 `imported`/`none`。
+第二轮模型仍显示第一轮贴图的根因因此定位在宿主选择：稳定导入目录每轮发布同名
+`RodinTexture.<ext>`，旧 ZScript 通过 `PopUp:<title>` 选择时会在 Texture palette 的同名项
+之间命中旧条目。修正后改为绑定本次导入产生的最新 palette 数值索引，不改变资产发布、
+FIFO 或 ACK 语义。该源码修正尚待重新编译 `.zsc` 并在 ZBrush 2026.2.1 实机执行至少两轮
+不同贴图的连续导入，因此颜色贴图 Gate 仍保持 Retest。
+
+上一修正版在 session `4324` 的首轮复测中能把颜色贴图导入 Texture palette，但数值索引
+不能直接写入 `Tool:Texture Map:TextureMap`，模型未显示贴图；task 仍被 ACK 为 `imported`，
+说明该方案同时存在宿主绑定回归和颜色贴图失败后过早 ACK。当前修正恢复首轮已验证的
+`PopUp:<title>` 绑定路径，同时让 sidecar 按数据库 asset ID 发布唯一贴图名称和固定
+`texture.txt` 指针，避免多轮同名冲突。ZScript 还会验证指针只引用同一导入目录内的受限
+文件名，并以 `Texture On` 作为颜色贴图最低成功信号；有贴图时该信号失败将执行
+`fail-import` 而不是 ACK。新源码仍待重新构建 sidecar、编译 `.zsc` 并完成首轮及多轮实机
+复测，因此该 Gate 继续保持 Retest。
+
+session `5380` 的再次复测保留了两轮哈希不同的颜色贴图，但运行时没有发布 `texture.txt`
+或唯一 `RodinTexture-<asset_id>.<ext>`。部署检查确认 `.zsc` 已更新，而安装 sidecar 仍是
+上一构建：安装哈希为 `7A849E75270567CF086E2AB9ADF6B3FD13C48EAE0C1C47FA5F6380FA1F412886`，
+新 release 哈希为 `D990D9A4D3ACABCB9F10C93A28B43DBD808034C56FCB1B06E4D3260A0D9E24BA`。
+新 ZScript 的固定名兼容分支因此静默退回 `RodinTexture.png`，第二轮再次命中第一轮 palette
+项并被 ACK。当前修正删除该回退；缺少 marker 时导入必须失败并保留资产，从而让半升级
+显式暴露，而不是产生错误贴图和过早 ACK。完整唯一名称流程仍须在新 sidecar 与新 `.zsc`
+同时部署后实机复测。
 
 ## 5. 延期和无法执行的验证
 

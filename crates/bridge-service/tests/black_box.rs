@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bridge_service::{
-    generate_token, read_descriptor, run_daemon, send_control, BridgeDescriptor, ServiceConfig,
+    generate_token, prepare_host_task, read_descriptor, run_daemon, send_control,
+    write_task_snapshot, BridgeDescriptor, ServiceConfig,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -452,6 +453,229 @@ async fn frozen_json_fixtures_match_exactly_over_real_websockets() {
     stop(&descriptor, daemon).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phase_four_staging_observer_syncs_config_and_preview_without_cli() {
+    let root = TestRoot::new("phase-four-staging-observer");
+    let (descriptor, daemon) = start(&root.0).await;
+    let request_root = root.0.join("host").join("request");
+    fs::write(
+        request_root.join("panel.ini"),
+        "generation_type=Manual\nversion=twofive\nmaterial=PBR\nresolution=1K\n\
+         height=321\nalign=Center\npolygons=Quad\nquality=24000\ntext_to=0\n\
+         bypass=0\nmode=Default\nbrilliant_mode=gen-2.5-high\ncondition_type=image\n\
+         voxel_condition_cfg=Rough\nvoxel_condition_weight=0.5\n\
+         pcd_condition_uncertainty=0.01\nmodel=obj\n",
+    )
+    .expect("write panel staging");
+    let input = root.0.join("observer-input.png");
+    image::RgbImage::from_pixel(4, 3, image::Rgb([32, 96, 160]))
+        .save(&input)
+        .expect("write preview input");
+    fs::write(
+        request_root.join("images.txt"),
+        input.to_string_lossy().as_bytes(),
+    )
+    .expect("write image list");
+    fs::write(
+        request_root.join("preview.txt"),
+        input.to_string_lossy().as_bytes(),
+    )
+    .expect("write preview marker");
+
+    let mut socket = connect(&descriptor, ORIGIN).await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let material = exchange(&mut socket, json!({"type":"fetch_material_config"})).await;
+        if material["config"]["type"] == "Manual" && material["config"]["height"] == 321 {
+            assert_eq!(material["config"]["material"]["type"], json!(["PBR"]));
+            assert_eq!(material["config"]["align"], "Center");
+            assert_eq!(material["config"]["model"], "obj");
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "panel staging was not observed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let preview = root.0.join("host").join("status").join("preview.png");
+    let preview_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if fs::read(&preview).is_ok_and(|bytes| bytes.starts_with(b"\x89PNG")) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < preview_deadline,
+            "preview staging was not observed"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    socket.close(None).await.expect("close observer browser");
+    stop(&descriptor, daemon).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phase_four_sync_submit_and_retry_use_the_persisted_snapshot() {
+    let root = TestRoot::new("phase-four-host");
+    let (descriptor, daemon) = start(&root.0).await;
+    let fixture: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../protocol-fixtures/v1/flows/02-task-roundtrip.json"
+    )))
+    .expect("task fixture");
+    let original = fixture["messages"][1]["message"]["task"].clone();
+    let config = original["config"].clone();
+
+    let synced = send_control(
+        &descriptor,
+        &json!({
+            "command":"sync_config",
+            "config":config,
+            "condition_type":"image"
+        }),
+        Duration::from_secs(1),
+    )
+    .await
+    .expect("sync panel config");
+    assert_eq!(synced["ok"], true);
+
+    let mut socket = connect(&descriptor, ORIGIN).await;
+    let material = exchange(&mut socket, json!({"type":"fetch_material_config"})).await;
+    assert_eq!(material["config"], original["config"]);
+    assert_eq!(material["config"]["model"], "obj");
+    assert!(material["config"].get("simReadyOn").is_none());
+    socket.close(None).await.expect("close material browser");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let traversal = send_control(
+        &descriptor,
+        &json!({
+            "command":"submit_snapshot",
+            "sid":"../outside",
+            "snapshot":"host-task-../outside.json"
+        }),
+        Duration::from_secs(1),
+    )
+    .await
+    .expect("reject traversal snapshot");
+    assert_eq!(traversal["ok"], false);
+
+    fs::create_dir_all(root.0.join("staging")).expect("create staging");
+    let snapshot = "host-task-phase4-task-001.json";
+    fs::write(
+        root.0.join("staging").join(snapshot),
+        serde_json::to_vec(&original).expect("serialize task"),
+    )
+    .expect("write task snapshot");
+    let submitted = send_control(
+        &descriptor,
+        &json!({
+            "command":"submit_snapshot",
+            "sid":"phase4-task-001",
+            "snapshot":snapshot
+        }),
+        Duration::from_secs(1),
+    )
+    .await
+    .expect("submit snapshot");
+    assert_eq!(
+        submitted["ok"], false,
+        "fixture SID must match the snapshot SID"
+    );
+
+    let mut first = original.clone();
+    first["id"] = Value::String("phase4-task-001".to_owned());
+    fs::write(
+        root.0.join("staging").join(snapshot),
+        serde_json::to_vec(&first).expect("serialize matching task"),
+    )
+    .expect("rewrite matching snapshot");
+    let submitted = send_control(
+        &descriptor,
+        &json!({
+            "command":"submit_snapshot",
+            "sid":"phase4-task-001",
+            "snapshot":snapshot
+        }),
+        Duration::from_secs(1),
+    )
+    .await
+    .expect("submit matching snapshot");
+    assert_eq!(submitted["ok"], true);
+    let mut socket = connect(&descriptor, ORIGIN).await;
+    let leased = exchange(&mut socket, json!({"type":"fetch_task"})).await;
+    assert_eq!(leased["task"], first);
+    socket.close(None).await.expect("close first browser");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    let cancelled = send_control(
+        &descriptor,
+        &json!({"command":"cancel"}),
+        Duration::from_secs(1),
+    )
+    .await
+    .expect("cancel first task");
+    assert_eq!(cancelled["ok"], true);
+    fs::create_dir_all(root.0.join("host/request")).expect("create host request");
+    fs::write(
+        root.0.join("host/request/images.txt"),
+        "partially-overwritten-input.png",
+    )
+    .expect("mutate current host staging");
+
+    let retried = send_control(
+        &descriptor,
+        &json!({"command":"retry_current","sid":"phase4-task-002"}),
+        Duration::from_secs(1),
+    )
+    .await
+    .expect("retry immutable snapshot");
+    assert_eq!(retried["ok"], true);
+    let mut second = connect(&descriptor, ORIGIN).await;
+    let retry_task = exchange(&mut second, json!({"type":"fetch_task"})).await;
+    let mut expected = first;
+    expected["id"] = Value::String("phase4-task-002".to_owned());
+    assert_eq!(retry_task["task"], expected);
+    stop(&descriptor, daemon).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phase_four_text_submission_reaches_the_browser_with_the_prompt() {
+    let root = TestRoot::new("phase-four-text");
+    let (descriptor, daemon) = start(&root.0).await;
+    let request = root.0.join("host/request");
+    fs::create_dir_all(&request).expect("create host request");
+    fs::write(
+        request.join("panel.ini"),
+        "generation_type=Manual\nversion=two\nmaterial=Shaded\nresolution=2K\n\
+         text_to=1\nbypass=1\ncondition_type=image\nmodel=obj\n",
+    )
+    .expect("write text panel");
+    fs::write(request.join("prompt.bin"), "bronze mask").expect("write text prompt");
+
+    let sid = "phase4-text-loopback";
+    let prepared = prepare_host_task(&root.0, sid.to_owned()).expect("prepare text task");
+    let snapshot = write_task_snapshot(&root.0, &prepared).expect("write text snapshot");
+    let submitted = send_control(
+        &descriptor,
+        &json!({"command":"submit_snapshot","sid":sid,"snapshot":snapshot}),
+        Duration::from_secs(1),
+    )
+    .await
+    .expect("submit text task");
+    assert_eq!(submitted["ok"], true);
+
+    let mut socket = connect(&descriptor, ORIGIN).await;
+    let leased = exchange(&mut socket, json!({"type":"fetch_task"})).await;
+    assert_eq!(leased["sid"], sid);
+    assert_eq!(leased["task"]["prompt"], "bronze mask");
+    assert_eq!(leased["task"]["config"]["textTo"], true);
+    assert_eq!(leased["task"]["config"]["text"], "bronze mask");
+    assert_eq!(leased["task"]["image"], json!([]));
+    stop(&descriptor, daemon).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_fetch_and_result_publish_preserve_single_ownership() {
     let root = TestRoot::new("concurrency");
@@ -658,6 +882,32 @@ async fn failed_liveness_is_removed_and_private_control_requires_its_token() {
     )
     .await
     .is_err());
+    stop(&descriptor, daemon).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_refresh_does_not_erase_the_cli_error_projection() {
+    let root = TestRoot::new("error-projection-owner");
+    let (descriptor, daemon) = start(&root.0).await;
+    let error_path = root.0.join("host/status/error.txt");
+    fs::write(
+        &error_path,
+        "code=sidecar_unavailable\ndetail=text mode requires a prompt\n",
+    )
+    .expect("write simulated CLI error projection");
+
+    send_control(
+        &descriptor,
+        &json!({"command":"health"}),
+        Duration::from_secs(1),
+    )
+    .await
+    .expect("refresh status projections");
+
+    assert_eq!(
+        fs::read_to_string(error_path).expect("CLI error projection remains readable"),
+        "code=sidecar_unavailable\ndetail=text mode requires a prompt\n"
+    );
     stop(&descriptor, daemon).await;
 }
 

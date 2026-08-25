@@ -1,0 +1,42 @@
+{
+  "scenario": "phase4_c4d_business_field_parity",
+  "provenance": [
+    "C4D RodinBridge.pyp CollectConfig and CollectSubmitInfo",
+    "docs/PROTOCOL.md section 4"
+  ],
+  "zbrush_differences": {
+    "config.model": "obj",
+    "condition_format": "obj_pending_real_browser_validation"
+  },
+  "task": {
+    "type": "image",
+    "id": "phase4-golden-001",
+    "prompt": "",
+    "config": {
+      "type": "Manual",
+      "material": {"type": ["PBR"], "resolution": "4K"},
+      "height": 250,
+      "align": "Center",
+      "voxel_condition_cfg": "Rough",
+      "voxel_condition_weight": 0.75,
+      "pcd_condition_uncertainty": 0.025,
+      "polygons": "Quad",
+      "quality": 42000,
+      "textTo": false,
+      "bypass": true,
+      "text": "",
+      "mode": "Brilliant",
+      "brilliant_mode": "gen-2.5-high",
+      "model": "obj"
+    },
+    "image": [
+      {
+        "format": "png",
+        "length": 30,
+        "md5": "acc9698cc4bccc69862ffced59610681",
+        "content": "data:image/png;base64,aW1hZ2UK"
+      }
+    ],
+    "condition": {}
+  }
+}

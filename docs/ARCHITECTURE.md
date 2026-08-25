@@ -202,6 +202,7 @@ ZScript 禁止：
 sidecar 必须负责：
 
 - loopback WebSocket 服务和协议兼容。
+- 以有界频率观察官方 session staging，更新面板配置并异步生成图片预览缓存。
 - 只实现网页确认使用的 `send_model`、`fetch_task`、`fetch_material_config`、`ping_client` 公开事件；其他宿主控制走私有 API。
 - Origin、帧、消息大小、文件数量、格式、校验和路径安全验证。
 - 任务状态机、超时、租约、直送资产 FIFO、幂等和崩溃恢复。
@@ -210,7 +211,13 @@ sidecar 必须负责：
 - 使用系统默认 URL handler 打开 Rodin；禁止硬编码 Chrome、Safari 或 Edge 路径。
 - 日志轮转、build ID、health 和诊断快照。
 
-sidecar 禁止调用或注入 ZBrush API。
+sidecar 禁止调用或注入 ZBrush API。Windows sidecar/CLI 使用 GUI subsystem。ZBrush 2026.2.1
+实机确认 `ShellExecute` 会把首字符为双引号的完整命令判为 unavailable，因此 Windows 分支使用
+宿主已验证的未加首引号形式；macOS 路径引用保留在独立分支，不能用该 Windows 行为推断。
+Windows 宿主命令不得弹出控制台窗口，错误通过状态投影返回 ZPlugin UI。Windows URL adapter 使用系统
+`url.dll,FileProtocolHandler` 并设置 `CREATE_NO_WINDOW`，避免默认 handler 包装器创建控制台。
+这些 PE/进程标志只在 Windows target 启用；macOS 继续使用无扩展名原生 sidecar 和
+`webbrowser` 的原生系统 URL handler，后续 universal2 打包不依赖 Windows 启动语义。
 
 ### 4.3 私有控制通道
 
@@ -316,7 +323,8 @@ RodinBridge/
 - FBX 和 STL 属于经过实机能力探测后的可选格式；未验证版本不得在 UI 中承诺。
 - 条件模型由 ZBrush 统一导出为 OBJ，并在导出前验证当前 Tool/SubTool 可导出。网页文档把已确认条件载荷描述为 GLB；P0 必须确认网页可直接消费 OBJ，否则 sidecar 负责转换成 GLB 后再创建任务。
 - 结果目录必须保留 OBJ 的 `.mtl` 和所有关联纹理。
-- sidecar 必须识别常见颜色贴图命名并发布稳定的 `RodinTexture.<ext>`。
+- sidecar 必须识别常见颜色贴图命名，并以包含数据库 asset ID 的唯一稳定名称发布颜色贴图；
+  固定 `texture.txt` 指针只允许引用同一稳定导入目录内的该文件。
 - ZScript 只自动应用一个颜色贴图，并执行 V flip。normal、roughness、metallic 等文件保留供用户后续使用。
 - 任何导入 ACK 必须发生在导入命令和最低限度的 Tool 状态探测之后。无法确认时保持资产可重试。
 

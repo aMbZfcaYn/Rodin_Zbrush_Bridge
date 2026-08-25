@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -12,6 +12,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use bridge_domain::TaskState;
 use bridge_protocol::{
     browser_uses_compatibility_mode, default_response, invalid_json_response,
     material_config_response, no_task_response, parse_public_request, request_failed_response,
@@ -27,6 +28,10 @@ use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex, RwLock};
 use tokio::task::JoinSet;
 
 use crate::config::{loopback, ServiceConfig, BUILD_ID};
+use crate::host::{
+    panel_from_wire, read_panel_snapshot, read_preview_input, valid_embedded_input,
+    MAX_TASK_SNAPSHOT_BYTES,
+};
 use crate::preview::generate_preview;
 use crate::{ServiceError, ServiceResult};
 
@@ -87,16 +92,23 @@ enum ControlCommand {
         host_os: Option<String>,
         session: Option<String>,
     },
+    SyncConfig {
+        config: Value,
+        condition_type: String,
+    },
     SubmitTask {
         sid: String,
         task: Value,
     },
-    Cancel {
+    SubmitSnapshot {
+        sid: String,
+        snapshot: String,
+    },
+    RetryCurrent {
         sid: String,
     },
-    Clear {
-        sid: String,
-    },
+    Cancel,
+    Clear,
     Preview {
         input: String,
         output: String,
@@ -108,19 +120,27 @@ pub async fn run_daemon(config: ServiceConfig, token: String) -> ServiceResult<(
     config.validate().map_err(ServiceError::Configuration)?;
     validate_token(&token)?;
     fs::create_dir_all(&config.session_root)?;
+    fs::create_dir_all(config.session_root.join("host").join("request"))?;
 
     let public_listener = bind_public(&config).await?;
     let public_port = public_listener.local_addr()?.port();
     let control_listener = TcpListener::bind(loopback(0)).await?;
     let control_port = control_listener.local_addr()?.port();
     let store = Store::open_with_limits(&config.session_root, config.storage_limits, now())?;
+    let initial_panel = read_panel_snapshot(&config.session_root).ok().map_or_else(
+        || PanelState {
+            config: TaskConfig::default(),
+            condition_type: ConditionType::Image,
+        },
+        |panel| PanelState {
+            config: panel.config,
+            condition_type: panel.condition_type,
+        },
+    );
     let (shutdown, _) = watch::channel(false);
     let state = SharedState {
         store: Arc::new(Mutex::new(store)),
-        panel: Arc::new(RwLock::new(PanelState {
-            config: TaskConfig::default(),
-            condition_type: ConditionType::Image,
-        })),
+        panel: Arc::new(RwLock::new(initial_panel)),
         connections: Arc::new(AsyncMutex::new(HashMap::new())),
         next_connection_id: Arc::new(AtomicU64::new(1)),
         projection_revision: Arc::new(AtomicU64::new(1)),
@@ -163,6 +183,7 @@ pub async fn run_daemon(config: ServiceConfig, token: String) -> ServiceResult<(
         state.shutdown.subscribe(),
     ));
     tasks.spawn(maintenance_loop(state.clone()));
+    tasks.spawn(host_staging_loop(state.clone()));
     if let Some(host_pid) = config.host_pid {
         tasks.spawn(host_monitor(state.clone(), host_pid));
     }
@@ -176,6 +197,116 @@ pub async fn run_daemon(config: ServiceConfig, token: String) -> ServiceResult<(
     tasks.shutdown().await;
     remove_own_descriptor(&config.session_root, &descriptor);
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StagingFileKey {
+    modified: Option<SystemTime>,
+    length: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PreviewStagingKey {
+    marker: Option<StagingFileKey>,
+    image_list: Option<StagingFileKey>,
+}
+
+#[derive(PartialEq, Eq)]
+struct PreviewRequestKey {
+    input: PathBuf,
+    input_modified: Option<SystemTime>,
+    input_length: u64,
+    staging: PreviewStagingKey,
+}
+
+fn staging_file_key(path: &Path) -> std::io::Result<StagingFileKey> {
+    let metadata = fs::metadata(path)?;
+    Ok(StagingFileKey {
+        modified: metadata.modified().ok(),
+        length: metadata.len(),
+    })
+}
+
+fn preview_staging_key(session_root: &Path) -> PreviewStagingKey {
+    let request_root = session_root.join("host").join("request");
+    PreviewStagingKey {
+        marker: staging_file_key(&request_root.join("preview.txt")).ok(),
+        image_list: staging_file_key(&request_root.join("images.txt")).ok(),
+    }
+}
+
+fn preview_request_key(
+    input: PathBuf,
+    staging: PreviewStagingKey,
+) -> std::io::Result<PreviewRequestKey> {
+    let input_metadata = fs::metadata(&input)?;
+    Ok(PreviewRequestKey {
+        input,
+        input_modified: input_metadata.modified().ok(),
+        input_length: input_metadata.len(),
+        staging,
+    })
+}
+
+async fn host_staging_loop(state: SharedState) {
+    let mut shutdown = state.shutdown.subscribe();
+    let mut interval = tokio::time::interval(Duration::from_millis(250));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut observed_panel = None;
+    let mut applied_panel = None;
+    let mut observed_preview = None;
+    let mut last_preview = None;
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                let session_root = state.service_config.session_root.clone();
+                let panel_key = staging_file_key(&session_root.join("host").join("request").join("panel.ini")).ok();
+                if panel_key.is_some() && panel_key == observed_panel && panel_key != applied_panel {
+                    let panel_root = session_root.clone();
+                    if let Ok(Ok(panel)) = tokio::task::spawn_blocking(move || read_panel_snapshot(&panel_root)).await {
+                        let mut current = state.panel.write().await;
+                        current.config = panel.config;
+                        current.condition_type = panel.condition_type;
+                        applied_panel = panel_key;
+                    }
+                }
+                observed_panel = panel_key;
+
+                let preview_key = preview_staging_key(&session_root);
+                if preview_key.marker.is_some() && Some(preview_key) == observed_preview {
+                    let preview_root = session_root.clone();
+                    let request = tokio::task::spawn_blocking(move || {
+                        let input = read_preview_input(&preview_root).map_err(std::io::Error::other)?;
+                        let key = preview_request_key(input, preview_key)?;
+                        Ok::<_, std::io::Error>(key)
+                    }).await;
+                    if let Ok(Ok(key)) = request {
+                        if last_preview.as_ref() != Some(&key) {
+                            let output = session_root.join("host").join("status").join("preview.png");
+                            let input = key.input.clone();
+                            let generated = tokio::task::spawn_blocking({
+                                let output = output.clone();
+                                move || generate_preview(&input, &output)
+                            })
+                            .await;
+                            if matches!(generated, Ok(Ok(()))) {
+                                let current_staging = preview_staging_key(&session_root);
+                                if current_staging == key.staging && current_staging.marker.is_some() {
+                                    last_preview = Some(key);
+                                } else {
+                                    let _ = fs::remove_file(output);
+                                }
+                            }
+                        }
+                    }
+                }
+                observed_preview = Some(preview_key);
+            }
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() { break; }
+            }
+        }
+    }
 }
 
 async fn bind_public(config: &ServiceConfig) -> ServiceResult<TcpListener> {
@@ -422,13 +553,17 @@ async fn control_command(
             host_os,
             session,
         } => diagnose(&state, host_version, host_os, session).await,
+        ControlCommand::SyncConfig {
+            config,
+            condition_type,
+        } => sync_config(&state, config, &condition_type).await,
         ControlCommand::SubmitTask { sid, task } => submit_task(&state, sid, task).await,
-        ControlCommand::Cancel { sid } => {
-            mutate_store(&state, move |store| store.skip_task(&sid, now())).await
+        ControlCommand::SubmitSnapshot { sid, snapshot } => {
+            submit_snapshot(&state, sid, snapshot).await
         }
-        ControlCommand::Clear { sid } => {
-            mutate_store(&state, move |store| store.clear_task(&sid, now())).await
-        }
+        ControlCommand::RetryCurrent { sid } => retry_current(&state, sid).await,
+        ControlCommand::Cancel => cancel_current(&state).await,
+        ControlCommand::Clear => clear_current(&state).await,
         ControlCommand::Preview { input, output } => {
             let result = tokio::task::spawn_blocking(move || {
                 generate_preview(Path::new(&input), Path::new(&output))
@@ -468,7 +603,7 @@ async fn control_status(state: &SharedState) -> Value {
     let result = tokio::task::spawn_blocking(move || {
         let store = store.lock().map_err(|_| ())?;
         let stats = store.stats().map_err(|_| ())?;
-        let task = store.current_task().map_err(|_| ())?;
+        let task = visible_task(&store).map_err(|_| ())?;
         let importable = store.has_importable_asset().map_err(|_| ())?;
         Ok::<_, ()>((stats, task, importable))
     })
@@ -597,7 +732,7 @@ async fn update_status_projections(state: &SharedState, public_port: u16) {
     let store = state.store.clone();
     let _ = tokio::task::spawn_blocking(move || {
         let store = store.lock().map_err(|_| ())?;
-        let task = store.current_task().map_err(|_| ())?;
+        let task = visible_task(&store).map_err(|_| ())?;
         let current_import = store.has_current_import().map_err(|_| ())?;
         let importable = store.has_importable_asset().map_err(|_| ())?;
         let bridge = format!(
@@ -611,6 +746,10 @@ async fn update_status_projections(state: &SharedState, public_port: u16) {
                     "processing" => "Rodin webpage is processing",
                     "result_ready" => "Generated result is ready",
                     "importing" => "Generated result import is locked",
+                    "imported" => "Generated result was imported",
+                    "failed" => "Generation failed; Retry uses the saved input snapshot",
+                    "skipped" => "Generation was cancelled; Retry uses the saved input snapshot",
+                    "expired" => "Generation expired; Retry uses the saved input snapshot",
                     _ => "Task state updated",
                 };
                 (task.state_name(), task.sid.as_str(), detail)
@@ -645,13 +784,16 @@ async fn update_status_projections(state: &SharedState, public_port: u16) {
         } else if import_ready.exists() {
             fs::remove_file(import_ready).map_err(|_| ())?;
         }
-        let error = root.join("host").join("status").join("error.txt");
-        if error.exists() {
-            let _ = fs::remove_file(error);
-        }
         Ok::<(), ()>(())
     })
     .await;
+}
+
+fn visible_task(store: &Store) -> bridge_storage::Result<Option<bridge_storage::TaskRecord>> {
+    match store.current_task()? {
+        Some(task) => Ok(Some(task)),
+        None => store.latest_task(),
+    }
 }
 
 fn output_directory_is_writable(root: &Path) -> bool {
@@ -695,6 +837,67 @@ fn write_projection(root: &Path, name: &str, body: &str, revision: u64) -> std::
     fs::rename(temporary, target)
 }
 
+async fn sync_config(state: &SharedState, config: Value, condition_type: &str) -> Value {
+    let Some(panel) = panel_from_wire(&config, condition_type) else {
+        return json!({"ok":false,"error":"invalid_panel_config"});
+    };
+    let mut current = state.panel.write().await;
+    current.config = panel.config;
+    current.condition_type = panel.condition_type;
+    json!({"ok":true})
+}
+
+async fn submit_snapshot(state: &SharedState, sid: String, snapshot: String) -> Value {
+    if !valid_snapshot_sid(&sid) || snapshot != format!("host-task-{sid}.json") {
+        return json!({"ok":false,"error":"invalid_task_snapshot"});
+    }
+    let path = state
+        .service_config
+        .session_root
+        .join("staging")
+        .join(snapshot);
+    let bytes = tokio::task::spawn_blocking(move || {
+        let metadata = fs::symlink_metadata(&path).map_err(|_| ())?;
+        if !metadata.file_type().is_file()
+            || metadata.len() == 0
+            || metadata.len() > MAX_TASK_SNAPSHOT_BYTES as u64
+        {
+            return Err(());
+        }
+        let result = (|| {
+            let file = fs::File::open(&path).map_err(|_| ())?;
+            let mut bytes = Vec::with_capacity(metadata.len() as usize);
+            file.take(MAX_TASK_SNAPSHOT_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| ())?;
+            if bytes.len() > MAX_TASK_SNAPSHOT_BYTES {
+                return Err(());
+            }
+            Ok(bytes)
+        })();
+        let _ = fs::remove_file(path);
+        result
+    })
+    .await;
+    let Ok(Ok(bytes)) = bytes else {
+        return json!({"ok":false,"error":"invalid_task_snapshot"});
+    };
+    let Ok(task) = serde_json::from_slice::<Value>(&bytes) else {
+        return json!({"ok":false,"error":"invalid_task_snapshot"});
+    };
+    drop(bytes);
+    if !valid_host_task(&sid, &task) {
+        return json!({"ok":false,"error":"invalid_task"});
+    }
+    let Some(panel) = panel_from_wire(
+        &task["config"],
+        task.get("type").and_then(Value::as_str).unwrap_or_default(),
+    ) else {
+        return json!({"ok":false,"error":"invalid_task"});
+    };
+    submit_task_with_config(state, sid, task, panel.config, panel.condition_type).await
+}
+
 async fn submit_task(state: &SharedState, sid: String, task: Value) -> Value {
     if !valid_task(&sid, &task) {
         return json!({"ok":false,"error":"invalid_task"});
@@ -705,12 +908,23 @@ async fn submit_task(state: &SharedState, sid: String, task: Value) -> Value {
         Some("pointCloud") => ConditionType::PointCloud,
         _ => ConditionType::Image,
     };
+    submit_task_with_config(state, sid, task, TaskConfig::default(), condition_type).await
+}
+
+async fn submit_task_with_config(
+    state: &SharedState,
+    sid: String,
+    task: Value,
+    config: TaskConfig,
+    condition_type: ConditionType,
+) -> Value {
     let payload = match serde_json::to_string(&task) {
         Ok(payload) => payload,
         Err(_) => return json!({"ok":false,"error":"invalid_task"}),
     };
     let store = state.store.clone();
     let sid_for_store = sid.clone();
+    let config_for_store = config.clone();
     let created = tokio::task::spawn_blocking(move || {
         store
             .lock()
@@ -718,7 +932,7 @@ async fn submit_task(state: &SharedState, sid: String, task: Value) -> Value {
             .create_task_with_payload(
                 &sid_for_store,
                 condition_type,
-                &TaskConfig::default(),
+                &config_for_store,
                 &payload,
                 now(),
             )
@@ -728,12 +942,87 @@ async fn submit_task(state: &SharedState, sid: String, task: Value) -> Value {
     if !matches!(created, Ok(Ok(()))) {
         return json!({"ok":false,"error":"task_rejected"});
     }
+    let mut panel = state.panel.write().await;
+    panel.config = config;
+    panel.condition_type = condition_type;
+    drop(panel);
     let live = wake_browser(state).await;
     json!({"ok":true,"sid":sid,"browser_live":live})
 }
 
+async fn retry_current(state: &SharedState, sid: String) -> Value {
+    if !valid_snapshot_sid(&sid) {
+        return json!({"ok":false,"error":"task_not_retryable"});
+    }
+    let store = state.store.clone();
+    let sid_for_store = sid.clone();
+    let created = tokio::task::spawn_blocking(move || {
+        let mut store = store.lock().map_err(|_| ())?;
+        let source = store.latest_task().map_err(|_| ())?.ok_or(())?;
+        if !source.state.is_terminal() {
+            return Err(());
+        }
+        let config = store.task_config(&source.sid).map_err(|_| ())?.ok_or(())?;
+        let condition_type = store
+            .task_condition_type(&source.sid)
+            .map_err(|_| ())?
+            .ok_or(())?;
+        let payload = store.task_payload(&source.sid).map_err(|_| ())?.ok_or(())?;
+        let mut task = serde_json::from_str::<Value>(&payload).map_err(|_| ())?;
+        let object = task.as_object_mut().ok_or(())?;
+        object.insert("id".to_owned(), Value::String(sid_for_store.clone()));
+        if !valid_host_task(&sid_for_store, &task) {
+            return Err(());
+        }
+        let payload = serde_json::to_string(&task).map_err(|_| ())?;
+        store
+            .create_task_with_payload(&sid_for_store, condition_type, &config, &payload, now())
+            .map_err(|_| ())
+    })
+    .await;
+    if !matches!(created, Ok(Ok(()))) {
+        return json!({"ok":false,"error":"task_not_retryable"});
+    }
+    let live = wake_browser(state).await;
+    json!({"ok":true,"sid":sid,"browser_live":live})
+}
+
+async fn cancel_current(state: &SharedState) -> Value {
+    let store = state.store.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut store = store
+            .lock()
+            .map_err(|_| bridge_storage::StorageError::CorruptDatabaseValue)?;
+        let task = store
+            .current_task()?
+            .ok_or(bridge_storage::StorageError::UnknownTask)?;
+        if task.state == TaskState::Importing {
+            return Err(bridge_storage::StorageError::InvalidTaskState);
+        }
+        store.skip_task(&task.sid, now())
+    })
+    .await;
+    json!({"ok":matches!(result, Ok(Ok(())))})
+}
+
+async fn clear_current(state: &SharedState) -> Value {
+    let store = state.store.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut store = store
+            .lock()
+            .map_err(|_| bridge_storage::StorageError::CorruptDatabaseValue)?;
+        let task = visible_task(&store)?.ok_or(bridge_storage::StorageError::UnknownTask)?;
+        store.clear_task(&task.sid, now())
+    })
+    .await;
+    json!({"ok":matches!(result, Ok(Ok(())))})
+}
+
 fn valid_task(sid: &str, task: &Value) -> bool {
-    task.as_object().is_some()
+    let Some(task) = task.as_object() else {
+        return false;
+    };
+    task.len() == 6
         && task.get("id").and_then(Value::as_str) == Some(sid)
         && task.get("type").and_then(Value::as_str).is_some()
         && task.get("prompt").and_then(Value::as_str).is_some()
@@ -742,19 +1031,58 @@ fn valid_task(sid: &str, task: &Value) -> bool {
         && task.get("condition").and_then(Value::as_object).is_some()
 }
 
-async fn mutate_store<F>(state: &SharedState, operation: F) -> Value
-where
-    F: FnOnce(&mut Store) -> bridge_storage::Result<()> + Send + 'static,
-{
-    let store = state.store.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        let mut guard = store
-            .lock()
-            .map_err(|_| bridge_storage::StorageError::CorruptDatabaseValue)?;
-        operation(&mut guard)
-    })
-    .await;
-    json!({"ok":matches!(result, Ok(Ok(())))})
+fn valid_host_task(sid: &str, task: &Value) -> bool {
+    if !valid_task(sid, task) {
+        return false;
+    }
+    let Some(task_type) = task.get("type").and_then(Value::as_str) else {
+        return false;
+    };
+    if !matches!(task_type, "image" | "bbox" | "voxel" | "pointCloud") {
+        return false;
+    }
+    let Some(images) = task.get("image").and_then(Value::as_array) else {
+        return false;
+    };
+    let Some(config) = task.get("config").and_then(Value::as_object) else {
+        return false;
+    };
+    let text_to = config.get("textTo").and_then(Value::as_bool) == Some(true);
+    let text = config
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let prompt = task
+        .get("prompt")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if images
+        .iter()
+        .any(|image| !valid_embedded_input(image, false))
+    {
+        return false;
+    }
+    if text_to {
+        if !images.is_empty() || text.trim().is_empty() || prompt.trim() != text.trim() {
+            return false;
+        }
+    } else if images.is_empty() || images.len() > 8 {
+        return false;
+    }
+    let condition = task.get("condition").and_then(Value::as_object);
+    task_type == "image" && condition.is_some_and(serde_json::Map::is_empty)
+        || task_type != "image"
+            && condition.is_some_and(|condition| {
+                valid_embedded_input(&Value::Object(condition.clone()), true)
+            })
+}
+
+fn valid_snapshot_sid(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 async fn wake_browser(state: &SharedState) -> bool {
@@ -779,7 +1107,7 @@ async fn wake_browser(state: &SharedState) -> bool {
         let _ = sender.send(ConnectionCommand::Close).await;
     }
     if let Some(url) = state.service_config.rodin_url.clone() {
-        let _ = tokio::task::spawn_blocking(move || webbrowser::open(&url)).await;
+        let _ = tokio::task::spawn_blocking(move || crate::platform::open_url(&url)).await;
     }
     false
 }
@@ -954,6 +1282,25 @@ mod tests {
         assert!(valid_task("sid", &valid));
         assert!(!valid_task("other", &valid));
         assert!(!valid_task("sid", &json!({"id":"sid"})));
+        let mut extended = valid;
+        extended["unexpected"] = Value::Bool(true);
+        assert!(!valid_task("sid", &extended));
+    }
+
+    #[test]
+    fn host_text_task_requires_matching_prompt_fields() {
+        let mut task = json!({
+            "type":"image",
+            "id":"sid",
+            "prompt":"",
+            "config":{"textTo":true,"text":"bronze mask"},
+            "image":[],
+            "condition":{}
+        });
+        assert!(!valid_host_task("sid", &task));
+
+        task["prompt"] = json!("bronze mask");
+        assert!(valid_host_task("sid", &task));
     }
 
     #[test]

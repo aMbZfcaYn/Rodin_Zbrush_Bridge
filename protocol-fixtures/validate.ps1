@@ -32,7 +32,7 @@ function Read-Fixture {
 
 $fixtureRoot = Join-Path $PSScriptRoot "v1"
 $jsonFiles = @(Get-ChildItem -LiteralPath $fixtureRoot -Recurse -File -Filter "*.json")
-Assert-True ($jsonFiles.Count -eq 9) "Expected exactly nine Phase 0 JSON fixtures"
+Assert-True ($jsonFiles.Count -eq 11) "Expected exactly eleven Phase 0-4 JSON fixtures"
 
 foreach ($file in $jsonFiles) {
     $null = Read-Fixture $file.FullName
@@ -145,4 +145,19 @@ Assert-True ($contract.condition_policy.obj_status -eq "deferred_to_full_test_no
 Assert-True ($contract.condition_policy.deferral_source -eq "user_decision_2026-08-25") "Condition deferral provenance drifted"
 Assert-True ($contract.condition_policy.full_test_requirements.Count -eq 5) "Full condition test requirements drifted"
 
-Write-Output "Validated $($jsonFiles.Count) Phase 0 JSON fixtures."
+$phase4Task = (Read-Fixture (Join-Path $fixtureRoot "cases/task-business-fields.json")).task
+Assert-ExactKeys $phase4Task @("type", "id", "prompt", "config", "image", "condition") "Phase 4 task"
+foreach ($required in $contract.task_config.bridge_normalized_required) {
+    Assert-True ($phase4Task.config.ContainsKey($required)) "Phase 4 task config is missing required field: $required"
+}
+Assert-True ($phase4Task.config.model -eq "obj") "Phase 4 task must remain importable by ZBrush"
+Assert-True (-not $phase4Task.config.ContainsKey("simReadyOn")) "Phase 4 task must not claim SimReady"
+
+$phase4TextTask = (Read-Fixture (Join-Path $fixtureRoot "cases/task-text-fields.json")).task
+Assert-ExactKeys $phase4TextTask @("type", "id", "prompt", "config", "image", "condition") "Phase 4 text task"
+Assert-True ($phase4TextTask.config.textTo -eq $true) "Phase 4 text task must set textTo=true"
+Assert-True ($phase4TextTask.prompt.Length -gt 0) "Phase 4 text task prompt must not be empty"
+Assert-True ($phase4TextTask.prompt -ceq $phase4TextTask.config.text) "Top-level and config text prompts must match"
+Assert-True ($phase4TextTask.image.Count -eq 0) "Phase 4 text task must not reuse image inputs"
+
+Write-Output "Validated $($jsonFiles.Count) Phase 0-4 JSON fixtures."

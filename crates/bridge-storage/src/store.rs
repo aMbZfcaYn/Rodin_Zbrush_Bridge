@@ -273,6 +273,19 @@ impl Store {
             .map_err(Into::into)
     }
 
+    pub fn latest_task(&self) -> Result<Option<TaskRecord>> {
+        self.connection
+            .query_row(
+                "SELECT sid, state, created_at, updated_at, lease_expires_at,
+                        result_asset_id, result_sha256, import_attempts
+                 FROM tasks ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+                [],
+                task_record_from_row,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
     pub fn has_importable_asset(&self) -> Result<bool> {
         Ok(self.import_candidate()?.is_some())
     }
@@ -302,6 +315,26 @@ impl Store {
                 "SELECT payload FROM task_payloads WHERE sid = ?1",
                 [sid],
                 |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn task_condition_type(&self, sid: &str) -> Result<Option<ConditionType>> {
+        self.connection
+            .query_row(
+                "SELECT condition_type FROM tasks WHERE sid = ?1",
+                [sid],
+                |row| {
+                    let value = row.get::<_, String>(0)?;
+                    parse_condition_type(&value).ok_or_else(|| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            0,
+                            rusqlite::types::Type::Text,
+                            Box::new(StorageError::CorruptDatabaseValue),
+                        )
+                    })
+                },
             )
             .optional()
             .map_err(Into::into)
@@ -423,6 +456,9 @@ impl Store {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if task_state(&transaction, sid)? == TaskState::Importing {
+            return Err(StorageError::InvalidTaskState);
+        }
         let relative_dir: Option<String> = transaction
             .query_row(
                 "SELECT a.relative_dir FROM tasks t
@@ -578,6 +614,11 @@ impl Store {
         let record = if candidate.already_importing
             && import_root.join(&existing.model_filename).is_file()
             && import_root.join("manifest.ini").is_file()
+            && import_root.join("texture.txt").is_file()
+            && existing
+                .texture_filename
+                .as_ref()
+                .is_none_or(|filename| import_root.join(filename).is_file())
         {
             existing
         } else {
@@ -955,6 +996,14 @@ impl Store {
                     )?;
                 }
             }
+            write_and_sync(
+                &staging.join("texture.txt"),
+                record
+                    .texture_filename
+                    .as_deref()
+                    .unwrap_or("none")
+                    .as_bytes(),
+            )?;
             let manifest = import_manifest(candidate, &record, primary_format);
             write_and_sync(&staging.join("manifest.ini"), manifest.as_bytes())?;
             sync_directory(&staging)?;
@@ -974,8 +1023,13 @@ impl Store {
             .find(|file| file.filename == candidate.primary_model)
             .map(|file| file.format.as_str())
             .ok_or(StorageError::CorruptDatabaseValue)?;
-        let texture_filename = select_color_texture(&candidate.files)
-            .map(|file| format!("RodinTexture.{}", stable_extension(&file.format)));
+        let texture_filename = select_color_texture(&candidate.files).map(|file| {
+            format!(
+                "RodinTexture-{}.{}",
+                candidate.asset_id,
+                stable_extension(&file.format)
+            )
+        });
         Ok(ImportRecord {
             owner: candidate.owner.clone(),
             model_filename: format!("RodinResult.{model_format}"),
@@ -1893,6 +1947,16 @@ fn condition_type_text(value: ConditionType) -> &'static str {
     }
 }
 
+fn parse_condition_type(value: &str) -> Option<ConditionType> {
+    match value {
+        "image" => Some(ConditionType::Image),
+        "bbox" => Some(ConditionType::Bbox),
+        "voxel" => Some(ConditionType::Voxel),
+        "pointCloud" => Some(ConditionType::PointCloud),
+        _ => None,
+    }
+}
+
 fn generation_type_text(value: GenerationType) -> &'static str {
     match value {
         GenerationType::OneClick => "OneClick",
@@ -2289,8 +2353,14 @@ mod tests {
         let root = TestRoot::new("import-current");
         let mut store = Store::open(&root.0, 0).expect("open store");
         processing_task(&mut store, "generated", 0);
+        let generated_albedo = IncomingFile {
+            filename: Some("generated_albedo.png"),
+            format: "png",
+            content: "data:image/png;base64,R0VORVJBVEVE",
+            md5: None,
+        };
         store
-            .publish_task_result("generated", &[model(MODEL_A)], 1)
+            .publish_task_result("generated", &[model(MODEL_A), generated_albedo], 1)
             .expect("publish generated result");
         let inbox_model = IncomingFile {
             filename: Some("web-result.obj"),
@@ -2317,15 +2387,24 @@ mod tests {
         let first = store.begin_import(3).expect("begin import").expect("asset");
         assert!(matches!(first.owner, ImportOwner::Inbox { .. }));
         assert_eq!(first.model_filename, "RodinResult.obj");
-        assert_eq!(first.texture_filename.as_deref(), Some("RodinTexture.png"));
+        let texture_filename = first
+            .texture_filename
+            .as_deref()
+            .expect("stable color texture name");
+        assert!(texture_filename.starts_with("RodinTexture-"));
+        assert!(texture_filename.ends_with(".png"));
         let import_root = root.0.join("assets").join("import-current");
         assert_eq!(
             fs::read(import_root.join("RodinResult.obj")).expect("stable OBJ"),
             b"v 1 1 1\n"
         );
         assert_eq!(
-            fs::read(import_root.join("RodinTexture.png")).expect("stable color texture"),
+            fs::read(import_root.join(texture_filename)).expect("stable color texture"),
             b"ALBEDO"
+        );
+        assert_eq!(
+            fs::read_to_string(import_root.join("texture.txt")).expect("texture pointer"),
+            texture_filename
         );
         assert!(fs::read_to_string(import_root.join("manifest.ini"))
             .expect("manifest")
@@ -2351,6 +2430,15 @@ mod tests {
             .expect("begin generated")
             .expect("generated asset");
         assert!(matches!(generated.owner, ImportOwner::Generated { .. }));
+        let generated_texture = generated
+            .texture_filename
+            .as_deref()
+            .expect("generated color texture name");
+        assert_ne!(generated_texture, texture_filename);
+        assert_eq!(
+            fs::read_to_string(import_root.join("texture.txt")).expect("texture pointer"),
+            generated_texture
+        );
     }
 
     #[test]

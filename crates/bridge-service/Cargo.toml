@@ -9,6 +9,8 @@ workspace = true
 
 [dependencies]
 axum.workspace = true
+base64.workspace = true
+bridge-domain = { path = "../bridge-domain", version = "=0.0.0" }
 bridge-protocol = { path = "../bridge-protocol", version = "=0.0.0" }
 bridge-storage = { path = "../bridge-storage", version = "=0.0.0" }
 bytes.workspace = true
@@ -18,6 +20,7 @@ http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 image.workspace = true
+md-5.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true

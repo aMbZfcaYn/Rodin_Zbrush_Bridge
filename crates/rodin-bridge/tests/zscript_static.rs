@@ -111,17 +111,61 @@ fn routines_ui_paths_and_strmerge_calls_are_complete() {
     let calls = routine_names(&source, "[RoutineCall,");
     let missing = calls.difference(&definitions).collect::<Vec<_>>();
     assert!(missing.is_empty(), "undefined routines: {missing:?}");
+    let variables = routine_names(&source, "[VarDef,")
+        .into_iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect::<HashSet<_>>();
+    let routines = definitions
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect::<HashSet<_>>();
+    let collisions = variables.intersection(&routines).collect::<Vec<_>>();
+    assert!(
+        collisions.is_empty(),
+        "case-insensitive variable/routine collisions: {collisions:?}"
+    );
 
     let buttons = source.matches("[IButton,\"").count();
-    assert_eq!(buttons, 4);
+    assert_eq!(buttons, 51);
+    assert_eq!(source.matches("[ISlider,\"").count(), 5);
+    assert_eq!(source.matches("[ISwitch,\"").count(), 1);
+    assert_eq!(source.matches("[IText,\"").count(), 0);
     for path in [
+        "ZPlugin:Rodin Bridge:Image Input",
+        "ZPlugin:Rodin Bridge:Text Input",
+        "ZPlugin:Rodin Bridge:Add Image",
+        "ZPlugin:Rodin Bridge:Preview Image",
+        "ZPlugin:Rodin Bridge:BBox",
+        "ZPlugin:Rodin Bridge:Voxel",
+        "ZPlugin:Rodin Bridge:Point Cloud",
+        "ZPlugin:Rodin Bridge:OneClick",
+        "ZPlugin:Rodin Bridge:Manual",
+        "ZPlugin:Rodin Bridge:Gen 2.5",
+        "ZPlugin:Rodin Bridge:PBR",
+        "ZPlugin:Rodin Bridge:Shaded",
+        "ZPlugin:Rodin Bridge:Generate",
+        "ZPlugin:Rodin Bridge:Retry",
+        "ZPlugin:Rodin Bridge:Cancel",
+        "ZPlugin:Rodin Bridge:Clear",
         "ZPlugin:Rodin Bridge:Open Rodin",
         "ZPlugin:Rodin Bridge:Status",
         "ZPlugin:Rodin Bridge:Import Result",
         "ZPlugin:Rodin Bridge:Diagnostics",
+        "ZPlugin:Rodin Bridge:INPUT",
+        "ZPlugin:Rodin Bridge:CONDITION",
+        "ZPlugin:Rodin Bridge:GENERATION",
+        "ZPlugin:Rodin Bridge:OUTPUT",
+        "ZPlugin:Rodin Bridge:ACTIONS",
     ] {
-        assert_eq!(source.matches(path).count(), 1, "UI path {path}");
+        let declaration = format!("[IButton,\"{path}\"");
+        assert_eq!(source.matches(&declaration).count(), 1, "UI path {path}");
     }
+    assert_eq!(
+        source
+            .matches("[ISlider,\"ZPlugin:Rodin Bridge:Polygon Count\"")
+            .count(),
+        1
+    );
 
     for (start, _) in source.match_indices("[StrMerge,") {
         let end = matching_bracket(&source, start).expect("balanced StrMerge");
@@ -143,33 +187,49 @@ fn routines_ui_paths_and_strmerge_calls_are_complete() {
 }
 
 #[test]
-fn phase_three_uses_only_the_legacy_command_baseline_and_read_only_install_resources() {
+fn phase_four_uses_only_the_legacy_command_baseline_and_writable_session_staging() {
     let source = source();
     let allowed = HashSet::from([
         "FileExists",
+        "FileDelete",
+        "FileNameAsk",
         "FileNameResolvePath",
         "FileNameSetNext",
+        "Exit",
         "IClick",
         "IButton",
+        "IDisable",
+        "IEnable",
         "IGet",
         "IGetMax",
         "IGetTitle",
+        "IHide",
         "IPress",
         "ISet",
+        "IShow",
+        "ISlider",
         "ISubPalette",
+        "ISwitch",
         "IUpdate",
         "If",
+        "MemCreate",
         "MemCreateFromFile",
         "MemDelete",
         "MemGetSize",
         "MemReadString",
+        "MemResize",
+        "MemSaveToFile",
+        "MemWriteString",
         "Mesh3DGet",
         "Note",
         "NoteBar",
+        "NoteIButton",
         "RoutineCall",
         "RoutineDef",
         "ShellExecute",
+        "StrAsk",
         "StrExtract",
+        "StrFind",
         "StrFromAsc",
         "StrLength",
         "StrMerge",
@@ -193,19 +253,21 @@ fn phase_three_uses_only_the_legacy_command_baseline_and_read_only_install_resou
         ".cmd",
         "powershell",
         "python",
-        "memsavetofile",
-        "filedelete",
         "rodinbridgedata/runtime",
+        "settimer",
+        "timer",
+        "[itext,",
     ] {
         assert!(
             !lower.contains(forbidden),
             "forbidden host runtime chain: {forbidden}"
         );
     }
-    assert_eq!(source.matches("RodinBridgeData/").count(), 1);
+    assert_eq!(source.matches("RodinBridgeData/").count(), 2);
     assert!(source.contains("RodinBridgeData/\"]"));
     assert!(source.contains("ZPUBLIC_/ZPluginData/RodinBridge/"));
     assert!(source.contains("[RoutineDef,RBResolveModernOutputPath,"));
+    assert!(source.contains("[RoutineDef,RBResolveModernInstallOutputPath,"));
     assert!(source.contains("[VarSet,rbOutputRoot,\"ZPLUGINDATA_RodinBridge/\"]"));
     assert!(!source.contains("[FileNameResolvePath,\"ZPLUGINDATA_RodinBridge/\"]"));
     assert!(source
@@ -214,16 +276,192 @@ fn phase_three_uses_only_the_legacy_command_baseline_and_read_only_install_resou
         source.contains("[VarSet,rbSessionRoot,[StrExtract,sessionProbe,0,sessionProbeLength-2]]")
     );
     assert!(source.contains(
-        "[FileNameResolvePath,[StrMerge,rbInstallData,\"../../../PluginData/RodinBridge/sessions/\",rbSession,\"/x\"]]"
+        "[VarSet,installSuffixLength,[StrLength,\"ZStartup/ZPlugs64/RodinBridgeData/\"]]"
     ));
+    assert!(source.contains(
+        "[VarSet,assetRoot,[StrExtract,rbInstallData,0,(installDataLength-installSuffixLength-1)]]"
+    ));
+    assert!(source.contains(
+        "[VarSet,rbSessionRoot,[StrMerge,assetRoot,\"PluginData/RodinBridge/sessions/\",rbSession,\"/\"]]"
+    ));
+    assert!(!source.contains("../"));
+    assert!(!source.contains("..\\"));
     assert!(
         source.contains("[VarSet,bridgeProbe,[StrMerge,rbSessionRoot,\"host/status/bridge.txt\"]]")
     );
     assert!(source.contains("[If,rbVersion>=2026.1,"));
     assert_eq!(source.matches("ZPLUGINDATA_RodinBridge/").count(), 1);
-    for phase_four_control in [":Generate\"", ":Retry\"", ":Cancel\"", ":Clear\""] {
-        assert!(!source.contains(phase_four_control));
+    for request_file in [
+        "host/request/panel.ini",
+        "host/request/prompt.bin",
+        "host/request/images.txt",
+        "host/request/preview.txt",
+        "host/request/condition.obj",
+    ] {
+        assert!(
+            source.contains(request_file),
+            "missing staging file: {request_file}"
+        );
     }
+    assert_eq!(source.matches("[MemSaveToFile").count(), 4);
+    assert!(source.contains("[MemWriteString,RBPromptMem,rbPrompt,0,0]"));
+    assert!(!source.contains("[MemWriteString,RBPromptMem,rbPrompt,0,1]"));
+    assert!(source.contains("[If,[FileExists,promptPath],[FileDelete,promptPath]]"));
+    assert!(!source.contains("[MemWriteString,RBPanelMem,\"\",panelOffset,1]"));
+    assert!(!source.contains("[MemWriteString,RBImageListMem,\"\",imageOffset,1]"));
+    assert!(source.contains("[MemWriteString,RBPreviewMem,rbPreviewInput,0,0]"));
+    assert!(!source.contains("[RoutineCall,RBSelectedImage]"));
+    assert!(source.contains("[RoutineDef,RBRefreshSelectedImage,"));
+    assert!(source.contains("[RoutineCall,RBRefreshSelectedImage]"));
+    assert!(!source.contains("images.list"));
+    assert!(!source.contains("preview.path"));
+    assert!(!source.contains("[RoutineCall,RBRunBridge,\"sync-config\"]"));
+    assert!(!source.contains("[RoutineCall,RBRunBridge,\"preview\"]"));
+    assert!(source.contains("[RoutineCall,RBRunBridge,\"submit\"]"));
+    assert!(source.contains("[RoutineCall,RBRunBridge,\"retry\"]"));
+    assert!(source.contains("[RoutineCall,RBRunBridge,\"cancel\"]"));
+    assert!(source.contains("[RoutineCall,RBRunBridge,\"clear\"]"));
+    assert!(source.contains("rbImageCount>=8"));
+    assert!(source.contains("model=obj"));
+    assert!(!source.contains("model=fbx"));
+
+    let clear_start = source.find("[RoutineDef,RBClearImages,").unwrap();
+    let clear_end = matching_bracket(&source, clear_start).unwrap();
+    let clear = &source[clear_start..=clear_end];
+    assert!(clear.contains("host/request/preview.txt"));
+    assert!(clear.contains("host/status/preview.png"));
+    assert!(clear.contains("[If,[FileExists,previewPath],[FileDelete,previewPath]]"));
+    assert!(clear.contains("[If,[FileExists,previewOutput],[FileDelete,previewOutput]]"));
+}
+
+#[test]
+fn repeated_imports_bind_an_asset_unique_texture_and_verify_it_is_enabled() {
+    let source = source();
+    let start = source.find("[RoutineDef,RBApplyTexture,").unwrap();
+    let end = matching_bracket(&source, start).unwrap();
+    let routine = &source[start..=end];
+
+    let import = routine.find("[IPress,\"Texture:Import\"]").unwrap();
+    let latest = routine
+        .find("[VarSet,textureMax,[IGetMax,\"Texture:Item Info\"]]")
+        .unwrap();
+    let select_palette = routine
+        .find("[ISet,\"Texture:Item Info\",textureMax]")
+        .unwrap();
+    let bind_subtool = routine
+        .find("[IClick,[StrMerge,\"PopUp:\",#textureName]]")
+        .unwrap();
+
+    assert!(import < latest && latest < select_palette && select_palette < bind_subtool);
+    assert!(routine.contains("[IGetTitle,\"Texture:Item Info\"]"));
+    assert!(routine.contains("[VarSet,textureApplied,1]"));
+    assert!(!routine.contains("[ISet,\"Tool:Texture Map:TextureMap\""));
+
+    let prepared_start = source.find("[RoutineDef,RBApplyPreparedTexture,").unwrap();
+    let prepared_end = matching_bracket(&source, prepared_start).unwrap();
+    let prepared = &source[prepared_start..=prepared_end];
+    assert!(prepared.contains("texture.txt"));
+    assert!(
+        prepared.contains("([StrLength,#textureFilename]<18)||([StrLength,#textureFilename]>40)")
+    );
+    assert!(prepared.contains("[StrFind,\"RodinTexture-\",#textureFilename]!=0"));
+    assert!(prepared.contains("[StrFind,[StrFromAsc,92],#textureFilename]>=0"));
+    assert!(prepared.contains("[RoutineCall,RBApplyTexture,#texturePath,#textureApplied]"));
+    assert!(!prepared.contains("[StrMerge,importRoot,\"RodinTexture\"]"));
+    assert!(!prepared.contains("textureFound"));
+}
+
+#[test]
+fn startup_and_staging_wait_for_the_sidecar_session_directory() {
+    let source = source();
+    let startup = source.rfind("[RoutineCall,RBResolvePaths]").unwrap();
+    let startup = &source[startup..];
+    assert!(startup.contains("[RoutineCall,RBRunBridge,\"ensure\"]"));
+    assert!(!startup.contains("[RoutineCall,RBStageConfig]"));
+    assert!(!startup.contains("[RoutineCall,RBWriteImages]"));
+    assert!(!startup.contains("[RoutineCall,RBRunBridge,\"sync-config\"]"));
+
+    let ready_start = source.find("[RoutineDef,RBCheckSessionReady,").unwrap();
+    let ready_end = matching_bracket(&source, ready_start).unwrap();
+    let ready = &source[ready_start..=ready_end];
+    assert!(ready.contains("host/status/bridge.txt"));
+    assert!(ready.contains("[RoutineCall,RBRunBridge,\"ensure\"]"));
+    assert!(source.contains("[VarDef,rbSessionReady,0]"));
+    assert!(!source.contains("[If,sessionReady"));
+    assert!(!source.contains("RBCheckSessionReady,sessionReady"));
+
+    for routine_name in [
+        "RBSyncConfig",
+        "RBPreparePreview",
+        "RBClearImages",
+        "RBSubmit",
+    ] {
+        let marker = format!("[RoutineDef,{routine_name},");
+        let start = source.find(&marker).unwrap();
+        let end = matching_bracket(&source, start).unwrap();
+        let routine = &source[start..=end];
+        assert!(
+            routine.contains("[RoutineCall,RBCheckSessionReady]"),
+            "{routine_name} must not stage before the sidecar creates host/request"
+        );
+        assert!(routine.contains("#rbSessionReady"));
+    }
+}
+
+#[test]
+fn phase_four_ui_routine_inputs_are_explicit_variables() {
+    let source = source();
+    for input in [
+        "generationType",
+        "generationVersion",
+        "modeId",
+        "effort",
+        "materialId",
+        "resolutionId",
+        "polygonId",
+        "alignId",
+        "voxelId",
+        "conditionId",
+    ] {
+        assert!(
+            source.contains(&format!("[If,#{input}==")),
+            "UI routine input {input} must be forced to a variable"
+        );
+        assert!(
+            !source.contains(&format!("[If,{input}==")),
+            "ambiguous UI routine input: {input}"
+        );
+    }
+    assert!(source.contains(
+        "[IButton,\"ZPlugin:Rodin Bridge:Image Input\",\"Generate from one to eight reference images\",[RoutineCall,RBSetImageInput]"
+    ));
+    assert!(source.contains(
+        "[IButton,\"ZPlugin:Rodin Bridge:Text Input\",\"Generate from a text prompt\",[RoutineCall,RBSetTextInput]"
+    ));
+    assert!(!source.contains("[RoutineCall,RBSetInputMode,"));
+}
+
+#[test]
+fn phase_four_submit_and_retry_preserve_host_boundaries() {
+    let source = source();
+    let submit_start = source.find("[RoutineDef,RBSubmit,").unwrap();
+    let submit_end = matching_bracket(&source, submit_start).unwrap();
+    let submit = &source[submit_start..=submit_end];
+    let export = submit
+        .find("[RoutineCall,RBExportCondition,#conditionExported]")
+        .unwrap();
+    let export_guard = submit.find("conditionExported==0").unwrap();
+    let command = submit.find("[RoutineCall,RBRunBridge,\"submit\"]").unwrap();
+    assert!(export < export_guard && export_guard < command);
+    assert!(submit.contains("No task was created."));
+
+    let retry_start = source.find("[RoutineDef,RBRetry,").unwrap();
+    let retry_end = matching_bracket(&source, retry_start).unwrap();
+    let retry = &source[retry_start..=retry_end];
+    assert!(retry.contains("[RoutineCall,RBRunBridge,\"retry\"]"));
+    assert!(!retry.contains("RBWritePanel"));
+    assert!(!retry.contains("RBWriteImages"));
+    assert!(!retry.contains("RBWritePrompt"));
 }
 
 #[test]
@@ -240,9 +478,15 @@ fn sidecar_launch_stays_below_the_zscript_command_limit() {
     ));
     assert!(routine
         .contains("[VarSet,argsA,[StrMerge,rbSidecar,\" --root \",quote,rbSessionRoot,quote]]"));
-    assert!(!routine.contains("[StrMerge,quote,rbSidecar,quote"));
+    assert!(routine.contains("[If,rbOS==0,"));
+    assert!(routine.contains(
+        "[VarSet,argsA,[StrMerge,quote,rbSidecar,quote,\" --host-version \",quote,rbVersion,quote]]"
+    ));
+    assert!(routine.contains(
+        "[VarSet,argsA,[StrMerge,quote,rbSidecar,quote,\" --root \",quote,rbSessionRoot,quote]]"
+    ));
     assert_eq!(routine.matches("\" --session \"").count(), 1);
-    assert_eq!(routine.matches("\" --root \"").count(), 1);
+    assert_eq!(routine.matches("\" --root \"").count(), 2);
     assert!(routine.find("\" --session \"").unwrap() < routine.find("\" --root \"").unwrap());
     assert!(routine.contains("[If,[StrLength,command]<255,"));
     assert!(routine.contains("Move the ZBrush Asset Directory to a shorter path."));
@@ -257,11 +501,17 @@ fn obj_ack_is_guarded_by_a_conservative_mesh_probe() {
         .map(|offset| import_start + offset)
         .unwrap();
     let routine = &source[import_start..import_end];
+    assert!(routine.contains("[IPress,\"Tool:PolyMesh3D\"]"));
     assert!(routine.contains("[IPress,\"Tool:Import\"]"));
-    assert!(routine.contains("[Mesh3DGet,0]"));
+    assert!(routine.contains("[Mesh3DGet,0,,,beforePoints]"));
+    assert!(routine.contains("[Mesh3DGet,0,,,afterPoints]"));
+    assert!(!routine.contains("[VarSet,beforePoints,[Mesh3DGet,0]]"));
+    assert!(!routine.contains("[VarSet,afterPoints,[Mesh3DGet,0]]"));
     assert!(routine.contains("afterPoints>0"));
     assert!(routine.contains("afterTool!=beforeTool"));
     assert!(routine.contains("afterSubTool!=beforeSubTool"));
+    assert!(routine.contains("[RoutineCall,RBApplyPreparedTexture,importRoot,#textureApplied]"));
+    assert!(routine.contains("[If,#textureApplied,[VarSet,rbImportSucceeded,1]]"));
     let ack = source
         .rfind("[RoutineCall,RBRunBridge,\"ack-import\"]")
         .unwrap();

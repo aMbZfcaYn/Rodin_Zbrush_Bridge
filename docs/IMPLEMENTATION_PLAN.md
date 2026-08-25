@@ -157,13 +157,19 @@ Gate P3：
 
 ### Phase 4：完整业务 UI
 
+当前状态：**Phase 4 实现与 Gate P4 自动化验收已完成。** 图片/文本输入、完整业务配置、
+current SubTool OBJ condition、控制动作、即时配置同步和不可变 Retry 已实现；逐项证据见
+[PHASE4_EVIDENCE.md](PHASE4_EVIDENCE.md)。本阶段没有进入 Phase 5，真实 Rodin 网页端到端、
+OBJ condition 网页消费和 Unicode ZScript 实机编码仍按既有 Gate 留待后续验证。
+
 工作：
 
 - 图片/文本输入、最多 8 图、替换/删除/预览。
 - OneClick/Manual、代际、mode/effort、拓扑、面数、材质、分辨率。
 - image/BBox/voxel/pointCloud 和 current SubTool OBJ export。
 - Generate、Retry、Cancel、Clear、Status。
-- 面板配置即时 `sync-config`，保证网页直送配置正确。
+- 面板配置通过 daemon staging observer 即时同步；显式 `sync-config` 仅保留兼容/诊断用途，
+  保证网页直送配置正确且普通控件点击不启动高频 CLI。
 - 任意面板状态下 `fetch_material_config.config.model` 都显式为 ZBrush 可导入格式，首版固定 `obj`。
 - 不声明 SimReady；`fetch_sim_ready` 始终返回 `default`。
 - 采用紧凑分组/Note，避免旧版超长同级控件面板。

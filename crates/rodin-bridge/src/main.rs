@@ -1,3 +1,4 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
@@ -8,8 +9,9 @@ use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bridge_service::{
-    detect_zbrush_ancestor, generate_preview, generate_token, is_healthy, process_exists,
-    read_descriptor, run_daemon, send_control, ServiceConfig, BUILD_ID,
+    detect_zbrush_ancestor, generate_preview, generate_token, is_healthy, prepare_host_task,
+    process_exists, read_descriptor, read_panel_snapshot, read_preview_input, run_daemon,
+    send_control, write_task_snapshot, ServiceConfig, BUILD_ID,
 };
 use serde_json::{json, Value};
 
@@ -72,14 +74,37 @@ async fn run(arguments: Arguments) -> Result<(), &'static str> {
             )
             .await
         }
-        "cancel" => {
-            let sid = required_utf8_arg(&arguments.command_args, 0)?;
-            control_auto(&arguments, json!({"command":"cancel","sid":sid})).await
+        "sync-config" => {
+            let _lock = HostRequestLock::acquire(&arguments.root)?;
+            let panel = read_panel_snapshot(&arguments.root)?;
+            control_auto(
+                &arguments,
+                json!({
+                    "command":"sync_config",
+                    "config":panel.config_value(),
+                    "condition_type":panel.condition_type_name(),
+                }),
+            )
+            .await
         }
-        "clear" => {
-            let sid = required_utf8_arg(&arguments.command_args, 0)?;
-            control_auto(&arguments, json!({"command":"clear","sid":sid})).await
+        "submit" => {
+            ensure(&arguments.root, effective_host_pid(arguments.host_pid)).await?;
+            let _lock = HostRequestLock::acquire(&arguments.root)?;
+            let sid = generate_token().map_err(|_| "cannot generate task SID")?;
+            let prepared = prepare_host_task(&arguments.root, sid.clone())?;
+            let snapshot = write_task_snapshot(&arguments.root, &prepared)?;
+            control_auto(
+                &arguments,
+                json!({"command":"submit_snapshot","sid":sid,"snapshot":snapshot}),
+            )
+            .await
         }
+        "retry" => {
+            let sid = generate_token().map_err(|_| "cannot generate task SID")?;
+            control_auto(&arguments, json!({"command":"retry_current","sid":sid})).await
+        }
+        "cancel" => control_auto(&arguments, json!({"command":"cancel"})).await,
+        "clear" => control_auto(&arguments, json!({"command":"clear"})).await,
         "submit-json" => {
             let path = PathBuf::from(required_arg(&arguments.command_args, 0)?);
             let bytes = fs::read(path).map_err(|_| "cannot read task snapshot")?;
@@ -99,8 +124,15 @@ async fn run(arguments: Arguments) -> Result<(), &'static str> {
             .await
         }
         "preview" => {
-            let input = PathBuf::from(required_arg(&arguments.command_args, 0)?);
-            let output = PathBuf::from(required_arg(&arguments.command_args, 1)?);
+            let (input, output) = if arguments.command_args.is_empty() {
+                let input = read_preview_input(&arguments.root)?;
+                (input, arguments.root.join("host/status/preview.png"))
+            } else {
+                (
+                    PathBuf::from(required_arg(&arguments.command_args, 0)?),
+                    PathBuf::from(required_arg(&arguments.command_args, 1)?),
+                )
+            };
             generate_preview(&input, &output).map_err(|_| "preview generation failed")
         }
         _ => Err("unknown command"),
@@ -124,6 +156,7 @@ async fn daemon(arguments: Arguments) -> Result<(), &'static str> {
 async fn ensure(root: &Path, host_pid: Option<u32>) -> Result<(), &'static str> {
     fs::create_dir_all(root).map_err(|_| "cannot create session directory")?;
     let _lock = EnsureLock::acquire(root).await?;
+    cleanup_idle_sibling_daemons(root).await;
     if let Ok(descriptor) = read_descriptor(root) {
         let health = send_control(
             &descriptor,
@@ -171,6 +204,55 @@ async fn ensure(root: &Path, host_pid: Option<u32>) -> Result<(), &'static str> 
     }
     let _ = fs::remove_file(token_path);
     Err("daemon did not become healthy")
+}
+
+async fn cleanup_idle_sibling_daemons(root: &Path) {
+    let Some(sessions_root) = root.parent() else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(sessions_root) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let sibling = entry.path();
+        if sibling == root || !sibling.is_dir() || !sibling_task_is_idle(&sibling) {
+            continue;
+        }
+        let Ok(descriptor) = read_descriptor(&sibling) else {
+            continue;
+        };
+        if !process_exists(descriptor.pid) {
+            continue;
+        }
+        let Ok(health) = send_control(
+            &descriptor,
+            &json!({"command":"health"}),
+            Duration::from_secs(1),
+        )
+        .await
+        else {
+            continue;
+        };
+        if health.get("ok").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        if send_control(
+            &descriptor,
+            &json!({"command":"shutdown"}),
+            Duration::from_secs(1),
+        )
+        .await
+        .is_ok()
+        {
+            let _ = wait_for_shutdown(descriptor.pid).await;
+        }
+    }
+}
+
+fn sibling_task_is_idle(root: &Path) -> bool {
+    fs::read_to_string(root.join("host").join("status").join("task.txt"))
+        .is_ok_and(|body| body.lines().any(|line| line.trim() == "status=idle"))
 }
 
 async fn control_auto(arguments: &Arguments, command: Value) -> Result<(), &'static str> {
@@ -450,10 +532,40 @@ fn required_arg(arguments: &[OsString], index: usize) -> Result<&OsString, &'sta
     arguments.get(index).ok_or("command argument is missing")
 }
 
-fn required_utf8_arg(arguments: &[OsString], index: usize) -> Result<&str, &'static str> {
-    required_arg(arguments, index)?
-        .to_str()
-        .ok_or("command argument is not valid UTF-8")
+struct HostRequestLock(PathBuf);
+
+impl HostRequestLock {
+    fn acquire(root: &Path) -> Result<Self, &'static str> {
+        fs::create_dir_all(root.join("host").join("request"))
+            .map_err(|_| "cannot create host request directory")?;
+        let path = root.join("host").join("request.lock");
+        if path.exists() {
+            let owner_alive = fs::read_to_string(&path)
+                .ok()
+                .and_then(|value| value.trim().parse::<u32>().ok())
+                .is_some_and(process_exists);
+            if !owner_alive {
+                let _ = fs::remove_file(&path);
+            }
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|_| "another host snapshot is already in progress")?;
+        if writeln!(file, "{}", std::process::id()).is_err() {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err("cannot persist host snapshot lock");
+        }
+        Ok(Self(path))
+    }
+}
+
+impl Drop for HostRequestLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 struct EnsureLock(PathBuf);

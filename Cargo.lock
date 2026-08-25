@@ -125,6 +125,8 @@ name = "bridge-service"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
+ "bridge-domain",
  "bridge-protocol",
  "bridge-storage",
  "bytes",
@@ -134,6 +136,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
+ "md-5",
  "serde",
  "serde_json",
  "sysinfo",

@@ -4,6 +4,8 @@
 mod client;
 mod config;
 mod daemon;
+mod host;
+mod platform;
 mod preview;
 
 use std::fmt;
@@ -14,6 +16,10 @@ pub use config::{loopback, ServiceConfig, BUILD_ID};
 pub use daemon::{
     detect_zbrush_ancestor, generate_token, process_exists, read_descriptor, run_daemon,
     BridgeDescriptor,
+};
+pub use host::{
+    prepare_host_task, read_panel_snapshot, read_preview_input, write_task_snapshot,
+    HostPanelSnapshot, PreparedHostTask,
 };
 pub use preview::{generate_preview, PreviewError};
 
