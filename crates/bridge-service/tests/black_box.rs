@@ -662,6 +662,114 @@ async fn failed_liveness_is_removed_and_private_control_requires_its_token() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn private_import_failure_retains_asset_and_ack_consumes_it() {
+    let root = TestRoot::new("host-import");
+    let (descriptor, daemon) = start(&root.0).await;
+    let mut socket = connect(&descriptor, ORIGIN).await;
+    assert_eq!(
+        exchange(&mut socket, model_request(None, "web-result.obj")).await["data"],
+        "OK"
+    );
+
+    let begin = send_control(
+        &descriptor,
+        &json!({"command":"begin_import"}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("begin import");
+    assert_eq!(begin["ok"], true);
+    assert_eq!(begin["source"], "inbox");
+    assert!(root
+        .0
+        .join("assets/import-current/RodinResult.obj")
+        .is_file());
+
+    let failed = send_control(
+        &descriptor,
+        &json!({"command":"fail_import"}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("fail import");
+    assert_eq!(failed["ok"], true);
+    let status = send_control(
+        &descriptor,
+        &json!({"command":"status"}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("status after failed import");
+    assert_eq!(status["importable"], true);
+    assert!(root
+        .0
+        .join("assets/import-current/RodinResult.obj")
+        .is_file());
+
+    assert_eq!(
+        send_control(
+            &descriptor,
+            &json!({"command":"begin_import"}),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("retry import")["ok"],
+        true
+    );
+    assert_eq!(
+        send_control(
+            &descriptor,
+            &json!({"command":"ack_import"}),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("ack import")["ok"],
+        true
+    );
+    let status = send_control(
+        &descriptor,
+        &json!({"command":"status"}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("status after ACK");
+    assert_eq!(status["importable"], false);
+    assert!(!root.0.join("assets/import-current").exists());
+
+    assert_eq!(
+        send_control(
+            &descriptor,
+            &json!({
+                "command":"diagnose",
+                "host_version":"2026.1",
+                "host_os":"windows",
+                "session":"sensitive-session-value"
+            }),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("diagnose")["ok"],
+        true
+    );
+    let diagnostics = fs::read_to_string(root.0.join("host/status/diagnostics.txt"))
+        .expect("diagnostics projection");
+    assert!(diagnostics.contains("host_version=2026.1"));
+    assert!(diagnostics.contains("output_directory_writable=1"));
+    assert!(diagnostics.contains("session_hash="));
+    assert!(!diagnostics.contains("sensitive-session-value"));
+    assert!(!diagnostics.contains(root.0.to_string_lossy().as_ref()));
+    assert!(root.0.join("host/status/bridge.txt").is_file());
+    assert!(root.0.join("host/status/task.txt").is_file());
+    assert!(root.0.join("host/status/import.txt").is_file());
+    assert!(!fs::read_dir(root.0.join("host/status"))
+        .expect("status directory")
+        .map(|entry| entry.expect("status entry").file_name())
+        .any(|name| name.to_string_lossy().starts_with(".write-probe-")));
+    drop(socket);
+    stop(&descriptor, daemon).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_port_scans_conflicts_and_fixed_conflicts_fail() {
     let mut reserved = None;
     for port in 40_000..60_000_u16 {

@@ -5,11 +5,11 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bridge_service::{
-    generate_preview, generate_token, is_healthy, process_exists, read_descriptor, run_daemon,
-    send_control, ServiceConfig, BUILD_ID,
+    detect_zbrush_ancestor, generate_preview, generate_token, is_healthy, process_exists,
+    read_descriptor, run_daemon, send_control, ServiceConfig, BUILD_ID,
 };
 use serde_json::{json, Value};
 
@@ -18,6 +18,8 @@ struct Arguments {
     root: PathBuf,
     host_pid: Option<u32>,
     no_open_browser: bool,
+    host_version: Option<String>,
+    session: Option<String>,
     command: String,
     command_args: Vec<OsString>,
 }
@@ -25,13 +27,20 @@ struct Arguments {
 #[tokio::main]
 async fn main() -> ExitCode {
     match parse_arguments() {
-        Ok(arguments) => match run(arguments).await {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("rodin-bridge: {message}");
-                ExitCode::FAILURE
+        Ok(arguments) => {
+            let root = arguments.root.clone();
+            match run(arguments).await {
+                Ok(()) => {
+                    clear_error_projection(&root);
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    write_error_projection(&root, message);
+                    eprintln!("rodin-bridge: {message}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
         Err(message) => {
             eprintln!("rodin-bridge: {message}");
             ExitCode::FAILURE
@@ -42,17 +51,34 @@ async fn main() -> ExitCode {
 async fn run(arguments: Arguments) -> Result<(), &'static str> {
     match arguments.command.as_str() {
         "daemon" => daemon(arguments).await,
-        "ensure" => ensure(&arguments.root, arguments.host_pid).await,
-        "health" => control(&arguments.root, json!({"command":"health"})).await,
-        "shutdown" => control(&arguments.root, json!({"command":"shutdown"})).await,
-        "maintain" => control(&arguments.root, json!({"command":"maintain"})).await,
+        "ensure" => ensure(&arguments.root, effective_host_pid(arguments.host_pid)).await,
+        "health" => control_auto(&arguments, json!({"command":"health"})).await,
+        "shutdown" => control_auto(&arguments, json!({"command":"shutdown"})).await,
+        "maintain" => control_auto(&arguments, json!({"command":"maintain"})).await,
+        "open" => control_auto(&arguments, json!({"command":"open_rodin"})).await,
+        "status" => control_auto(&arguments, json!({"command":"status"})).await,
+        "begin-import" => control_auto(&arguments, json!({"command":"begin_import"})).await,
+        "ack-import" => control_auto(&arguments, json!({"command":"ack_import"})).await,
+        "fail-import" => control_auto(&arguments, json!({"command":"fail_import"})).await,
+        "diagnose" => {
+            control_auto(
+                &arguments,
+                json!({
+                    "command":"diagnose",
+                    "host_version":arguments.host_version.clone(),
+                    "host_os":std::env::consts::OS,
+                    "session":arguments.session.clone(),
+                }),
+            )
+            .await
+        }
         "cancel" => {
             let sid = required_utf8_arg(&arguments.command_args, 0)?;
-            control(&arguments.root, json!({"command":"cancel","sid":sid})).await
+            control_auto(&arguments, json!({"command":"cancel","sid":sid})).await
         }
         "clear" => {
             let sid = required_utf8_arg(&arguments.command_args, 0)?;
-            control(&arguments.root, json!({"command":"clear","sid":sid})).await
+            control_auto(&arguments, json!({"command":"clear","sid":sid})).await
         }
         "submit-json" => {
             let path = PathBuf::from(required_arg(&arguments.command_args, 0)?);
@@ -66,8 +92,8 @@ async fn run(arguments: Arguments) -> Result<(), &'static str> {
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or("task snapshot has no SID")?;
-            control(
-                &arguments.root,
+            control_auto(
+                &arguments,
                 json!({"command":"submit_task","sid":sid,"task":task}),
             )
             .await
@@ -143,20 +169,88 @@ async fn ensure(root: &Path, host_pid: Option<u32>) -> Result<(), &'static str> 
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let _ = fs::remove_file(token_path);
     Err("daemon did not become healthy")
 }
 
-async fn control(root: &Path, command: Value) -> Result<(), &'static str> {
-    let descriptor = read_descriptor(root).map_err(|_| "daemon descriptor is unavailable")?;
-    let response = send_control(&descriptor, &command, Duration::from_secs(5))
-        .await
-        .map_err(|_| "control request failed")?;
+async fn control_auto(arguments: &Arguments, command: Value) -> Result<(), &'static str> {
+    let first = control_once(&arguments.root, &command).await;
+    let response = match first {
+        Ok(response) => response,
+        Err(()) => {
+            ensure(&arguments.root, effective_host_pid(arguments.host_pid)).await?;
+            control_once(&arguments.root, &command)
+                .await
+                .map_err(|()| "control request failed after daemon restart")?
+        }
+    };
     println!("{response}");
     if response.get("ok").and_then(Value::as_bool) == Some(true) {
         Ok(())
     } else {
         Err("control request was rejected")
     }
+}
+
+async fn control_once(root: &Path, command: &Value) -> Result<Value, ()> {
+    let descriptor = read_descriptor(root).map_err(|_| ())?;
+    let response = send_control(&descriptor, command, Duration::from_secs(5))
+        .await
+        .map_err(|_| ())?;
+    Ok(response)
+}
+
+fn effective_host_pid(explicit: Option<u32>) -> Option<u32> {
+    explicit.or_else(|| detect_zbrush_ancestor(std::process::id()))
+}
+
+fn write_error_projection(root: &Path, message: &'static str) {
+    let (code, action) = match message {
+        "cannot start daemon" | "daemon did not become healthy" => (
+            "sidecar_start_failed",
+            "Verify the sidecar exists, is trusted by the OS, and Rodin ports are available.",
+        ),
+        "existing daemon did not stop" => (
+            "sidecar_restart_failed",
+            "Close other Rodin Bridge processes, then retry Status.",
+        ),
+        "control request was rejected" => (
+            "command_rejected",
+            "Check Status; the requested asset or operation may not be available.",
+        ),
+        _ => (
+            "sidecar_unavailable",
+            "Check the plugin installation and retry Status or Diagnostics.",
+        ),
+    };
+    let body = format!("code={code}\ndetail={message}\naction={action}\n");
+    let _ = write_status_file(root, "error.txt", &body);
+}
+
+fn clear_error_projection(root: &Path) {
+    let path = root.join("host").join("status").join("error.txt");
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn write_status_file(root: &Path, name: &str, body: &str) -> std::io::Result<()> {
+    let status_root = root.join("host").join("status");
+    fs::create_dir_all(&status_root)?;
+    let target = status_root.join(name);
+    let revision = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = status_root.join(format!(".{name}.{revision}.tmp"));
+    let mut file = fs::File::create(&temporary)?;
+    file.write_all(body.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    if target.exists() {
+        fs::remove_file(&target)?;
+    }
+    fs::rename(temporary, target)
 }
 
 fn write_startup_secret(path: &Path, token: &str) -> Result<(), &'static str> {
@@ -209,6 +303,8 @@ fn parse_arguments() -> Result<Arguments, &'static str> {
     let mut root = None;
     let mut host_pid = None;
     let mut no_open_browser = false;
+    let mut host_version = None;
+    let mut session = None;
     let mut command = None;
     let mut command_args = Vec::new();
     while let Some(value) = values.next() {
@@ -229,25 +325,125 @@ fn parse_arguments() -> Result<Arguments, &'static str> {
                         .ok_or("--host-pid needs an integer")?,
                 )
             }
-            Some("--host-version" | "--session") => {
-                values.next().ok_or("option needs a value")?;
+            Some("--host-version") => {
+                host_version = Some(
+                    values
+                        .next()
+                        .and_then(|value| value.to_str().map(str::to_owned))
+                        .filter(|value| !value.is_empty() && value.len() <= 64)
+                        .ok_or("--host-version needs a short UTF-8 value")?,
+                );
+            }
+            Some("--session") => {
+                session = Some(
+                    values
+                        .next()
+                        .and_then(|value| value.to_str().map(str::to_owned))
+                        .filter(|value| valid_session_component(value))
+                        .ok_or("--session needs a safe path component")?,
+                );
             }
             Some("--no-open-browser") => no_open_browser = true,
             Some(value) if !value.starts_with('-') => command = Some(value.to_owned()),
             _ => return Err("invalid option"),
         }
     }
-    let root = root.ok_or("--root is required")?;
+    let root = match root {
+        Some(root) => root,
+        None => {
+            host_version
+                .as_deref()
+                .filter(|value| is_modern_host_version(value))
+                .ok_or("--root is required before ZBrush 2026.1")?;
+            let session = session
+                .as_deref()
+                .filter(|value| valid_session_component(value))
+                .ok_or("--session needs a safe path component")?;
+            let executable = std::env::current_exe().map_err(|_| "cannot resolve executable")?;
+            derive_modern_session_root(&executable, session)?
+        }
+    };
     if !root.is_absolute() {
         return Err("--root must be absolute");
     }
+    let session = session.or_else(|| {
+        root.file_name()
+            .and_then(|value| value.to_str())
+            .filter(|value| valid_session_component(value))
+            .map(str::to_owned)
+    });
     Ok(Arguments {
         root,
         host_pid,
         no_open_browser,
+        host_version,
+        session,
         command: command.ok_or("command is required")?,
         command_args,
     })
+}
+
+fn is_modern_host_version(value: &str) -> bool {
+    let mut components = value.split('.');
+    let Some(major) = components
+        .next()
+        .and_then(|value| value.parse::<u32>().ok())
+    else {
+        return false;
+    };
+    let minor = components
+        .next()
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(0);
+    major > 2026 || major == 2026 && minor >= 1
+}
+
+fn valid_session_component(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && !matches!(value, "." | "..")
+        && !value.chars().any(|character| {
+            character.is_control()
+                || matches!(
+                    character,
+                    '/' | '\\' | ':' | '"' | '<' | '>' | '|' | '?' | '*'
+                )
+        })
+        && !value.ends_with(' ')
+        && !value.ends_with('.')
+}
+
+fn derive_modern_session_root(executable: &Path, session: &str) -> Result<PathBuf, &'static str> {
+    if !valid_session_component(session) {
+        return Err("--session needs a safe path component");
+    }
+    let bin = named_parent(executable, "bin")?;
+    let data = named_parent(bin, "RodinBridgeData")?;
+    let zplugs = named_parent(data, "ZPlugs64")?;
+    let zstartup = named_parent(zplugs, "ZStartup")?;
+    let asset_root = zstartup
+        .parent()
+        .ok_or("sidecar is outside the standard ZBrush 2026.1 layout")?;
+    Ok(asset_root
+        .join("PluginData")
+        .join("RodinBridge")
+        .join("sessions")
+        .join(session))
+}
+
+fn named_parent<'a>(path: &'a Path, expected: &str) -> Result<&'a Path, &'static str> {
+    let parent = path
+        .parent()
+        .ok_or("sidecar is outside the standard ZBrush 2026.1 layout")?;
+    if parent
+        .file_name()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case(expected))
+    {
+        Ok(parent)
+    } else {
+        Err("sidecar is outside the standard ZBrush 2026.1 layout")
+    }
 }
 
 fn required_arg(arguments: &[OsString], index: usize) -> Result<&OsString, &'static str> {
@@ -296,5 +492,51 @@ impl EnsureLock {
 impl Drop for EnsureLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{derive_modern_session_root, is_modern_host_version, valid_session_component};
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn modern_version_and_session_validation_fail_closed() {
+        assert!(is_modern_host_version("2026.1"));
+        assert!(is_modern_host_version("2026.1.2"));
+        assert!(is_modern_host_version("2027.0"));
+        assert!(!is_modern_host_version("2026.0.1"));
+        assert!(!is_modern_host_version("unknown"));
+        assert!(valid_session_component("session-01"));
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "folder/name",
+            "C:escape",
+            "quote\"escape",
+            "trailing ",
+            "trailing.",
+        ] {
+            assert!(
+                !valid_session_component(invalid),
+                "invalid session: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn modern_root_is_derived_only_from_the_standard_install_layout() {
+        let executable = Path::new("/asset/ZStartup/ZPlugs64/RodinBridgeData/bin/rodin-bridge");
+        assert_eq!(
+            derive_modern_session_root(executable, "session-01").unwrap(),
+            PathBuf::from("/asset/PluginData/RodinBridge/sessions/session-01")
+        );
+        assert!(derive_modern_session_root(
+            Path::new("/asset/ZStartup/ZPlugs64/OtherData/bin/rodin-bridge"),
+            "session-01"
+        )
+        .is_err());
     }
 }

@@ -122,6 +122,15 @@ Gate P2：
 
 ### Phase 3：最小 ZScript 适配器
 
+当前状态：**Phase 3 代码与自动化验证已完成；已获 Phase 4 开发准入，Gate P3 尚未完全满足。** 最小面板、
+官方输出路径分支、sidecar 恢复、稳定导入目录、OBJ/颜色贴图宿主流程及失败不消费语义
+已实现并有自动化证据。Windows ZBrush 2026.2.1.1 已确认面板加载、Open Rodin、网页连接、
+Status `ready` 及 sidecar 退出/重启生命周期；其余 Windows 故障注入、安装零写入、真实 OBJ
+和 macOS/签名实机验证按 2026-08-25 用户决定延期到开发结束并交由其他测试人员执行，
+并明确批准这些延期项不阻塞 Phase 4 开发。Gate P3 仍保持未完全满足；取得对应实机证据前，
+不得声明相关能力或平台已正式支持，也不得据此关闭发布 Gate。逐项证据见
+[PHASE3_EVIDENCE.md](PHASE3_EVIDENCE.md)。本任务未实现 Phase 4。
+
 工作：
 
 - 建立 `RodinBridge.txt`，固定 ASCII、CRLF 和 ZBrush 2022 命令集合。
@@ -136,6 +145,15 @@ Gate P3：
 - sidecar 不存在、被杀、签名失败、端口占满时 ZBrush 仍稳定并给出可操作错误。
 - 实机确认 Windows/macOS 下可执行文件启动、退出和重启。
 - OBJ 导入失败不会 ACK 或消费资产。
+
+开发准入决策（2026-08-25）：
+
+- Windows 故障注入、安装目录零写入、真实 OBJ 导入以及 macOS universal2/签名实机验证
+  延期到当前开发结束，并交由其他测试人员执行。
+- 上述延期项记为 Deferred，不记为 Pass；Gate P3 保持未完全满足，但不阻塞 Phase 4
+  的实现工作。
+- Phase 4 中依赖真实 OBJ 宿主行为的能力只能标记为实验性或未验证；在补齐 Gate P3
+  证据前，不得用 Phase 4 自动化测试替代实机证据，也不得关闭相关发布 Gate。
 
 ### Phase 4：完整业务 UI
 

@@ -9,8 +9,8 @@ use std::io;
 
 pub use payload::{IncomingFile, StorageLimits};
 pub use store::{
-    InboxRecord, PublishOutcome, RecoveryReport, RetentionPolicy, RetentionReport, Store,
-    StoreStats, TaskRecord,
+    ImportOwner, ImportRecord, InboxRecord, PublishOutcome, RecoveryReport, RetentionPolicy,
+    RetentionReport, Store, StoreStats, TaskRecord, SCHEMA_VERSION,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

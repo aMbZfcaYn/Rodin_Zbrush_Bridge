@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bridge_domain::{
-    recover_processing_lease, Align, BrilliantMode, ConditionType, GenerationMode, GenerationType,
-    InboxState, LeaseRecovery, MaterialType, ModelFormat, PolygonType, Resolution, TaskConfig,
-    TaskState, VoxelMode,
+    choose_import_source, recover_processing_lease, Align, BrilliantMode, ConditionType,
+    GenerationMode, GenerationType, ImportSource, InboxState, LeaseRecovery, MaterialType,
+    ModelFormat, PolygonType, Resolution, TaskConfig, TaskState, VoxelMode,
 };
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use sha2::{Digest as _, Sha256};
@@ -20,7 +20,7 @@ use crate::{
     FaultInjector, FaultPoint, IncomingFile, NoFaults, Result, StorageError, StorageLimits,
 };
 
-const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskRecord {
@@ -34,6 +34,13 @@ pub struct TaskRecord {
     pub import_attempts: u32,
 }
 
+impl TaskRecord {
+    #[must_use]
+    pub fn state_name(&self) -> &'static str {
+        task_state_text(self.state)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InboxRecord {
     pub asset_id: i64,
@@ -41,6 +48,35 @@ pub struct InboxRecord {
     pub sequence: u64,
     pub relative_dir: String,
     pub payload_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportOwner {
+    Inbox { asset_id: i64 },
+    Generated { sid: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportRecord {
+    pub owner: ImportOwner,
+    pub model_filename: String,
+    pub texture_filename: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct AssetFileRecord {
+    filename: String,
+    format: String,
+}
+
+#[derive(Clone, Debug)]
+struct ImportCandidate {
+    asset_id: i64,
+    owner: ImportOwner,
+    relative_dir: String,
+    primary_model: String,
+    files: Vec<AssetFileRecord>,
+    already_importing: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -220,6 +256,29 @@ impl Store {
             )
             .optional()
             .map_err(Into::into)
+    }
+
+    pub fn current_task(&self) -> Result<Option<TaskRecord>> {
+        self.connection
+            .query_row(
+                "SELECT sid, state, created_at, updated_at, lease_expires_at,
+                        result_asset_id, result_sha256, import_attempts
+                 FROM tasks
+                 WHERE state IN ('pending', 'processing', 'result_ready', 'importing')
+                 ORDER BY created_at, rowid LIMIT 1",
+                [],
+                task_record_from_row,
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn has_importable_asset(&self) -> Result<bool> {
+        Ok(self.import_candidate()?.is_some())
+    }
+
+    pub fn has_current_import(&self) -> Result<bool> {
+        Ok(self.current_import_candidate()?.is_some())
     }
 
     pub fn task_config(&self, sid: &str) -> Result<Option<TaskConfig>> {
@@ -509,6 +568,64 @@ impl Store {
         Ok(next)
     }
 
+    pub fn begin_import(&mut self, now: u64) -> Result<Option<ImportRecord>> {
+        let candidate = self.import_candidate()?;
+        let Some(candidate) = candidate else {
+            return Ok(None);
+        };
+        let existing = self.import_record(&candidate)?;
+        let import_root = self.assets_root.join("import-current");
+        let record = if candidate.already_importing
+            && import_root.join(&existing.model_filename).is_file()
+            && import_root.join("manifest.ini").is_file()
+        {
+            existing
+        } else {
+            self.publish_import_current(&candidate)?
+        };
+        if !candidate.already_importing {
+            match &candidate.owner {
+                ImportOwner::Inbox { asset_id } => {
+                    self.transition_inbox(*asset_id, InboxState::Importing, now)?;
+                }
+                ImportOwner::Generated { sid } => {
+                    self.transition_task(sid, TaskState::Importing, now)?;
+                }
+            }
+        }
+        Ok(Some(record))
+    }
+
+    pub fn fail_current_import(&mut self, now: u64) -> Result<ImportRecord> {
+        let candidate = self
+            .current_import_candidate()?
+            .ok_or(StorageError::InvalidTaskState)?;
+        match &candidate.owner {
+            ImportOwner::Inbox { asset_id } => self.fail_inbox_import(*asset_id, now)?,
+            ImportOwner::Generated { sid } => self.fail_generated_import(sid, now)?,
+        }
+        self.import_record(&candidate)
+    }
+
+    pub fn acknowledge_current_import(&mut self, now: u64) -> Result<ImportRecord> {
+        let candidate = self
+            .current_import_candidate()?
+            .ok_or(StorageError::InvalidTaskState)?;
+        let record = self.import_record(&candidate)?;
+        match &candidate.owner {
+            ImportOwner::Inbox { asset_id } => {
+                self.acknowledge_inbox_import(*asset_id, now)?;
+            }
+            ImportOwner::Generated { sid } => self.acknowledge_generated_import(sid, now)?,
+        }
+        let import_current = self.assets_root.join("import-current");
+        if import_current.exists() {
+            let _ = remove_entry(&import_current);
+            let _ = sync_directory(&self.assets_root);
+        }
+        Ok(record)
+    }
+
     pub fn recover(&mut self, now: u64, task_timeout: u64) -> Result<RecoveryReport> {
         let mut report = RecoveryReport::default();
         for entry in fs::read_dir(&self.staging_root)? {
@@ -673,6 +790,197 @@ impl Store {
         let record = inbox_record(&transaction, &self.root, asset_id)?;
         transaction.commit()?;
         Ok(record)
+    }
+
+    fn import_candidate(&self) -> Result<Option<ImportCandidate>> {
+        if let Some(current) = self.current_import_candidate()? {
+            return Ok(Some(current));
+        }
+        let inbox_ready: bool = self.connection.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM assets
+                WHERE owner_kind = 'inbox' AND inbox_state = 'active'
+            )",
+            [],
+            |row| row.get(0),
+        )?;
+        let generated_ready: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE state = 'result_ready')",
+            [],
+            |row| row.get(0),
+        )?;
+        match choose_import_source(inbox_ready, generated_ready) {
+            Some(ImportSource::DirectInbox) => self.inbox_import_candidate("active"),
+            Some(ImportSource::GeneratedResult) => self.generated_import_candidate("result_ready"),
+            None => Ok(None),
+        }
+    }
+
+    fn current_import_candidate(&self) -> Result<Option<ImportCandidate>> {
+        if let Some(candidate) = self.inbox_import_candidate("importing")? {
+            return Ok(Some(candidate));
+        }
+        self.generated_import_candidate("importing")
+    }
+
+    fn inbox_import_candidate(&self, state: &str) -> Result<Option<ImportCandidate>> {
+        let row = self
+            .connection
+            .query_row(
+                "SELECT id, relative_dir, primary_model
+                 FROM assets
+                 WHERE owner_kind = 'inbox' AND inbox_state = ?1
+                 ORDER BY inbox_sequence LIMIT 1",
+                [state],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(asset_id, relative_dir, primary_model)| {
+            self.make_import_candidate(
+                asset_id,
+                ImportOwner::Inbox { asset_id },
+                relative_dir,
+                primary_model,
+                state == "importing",
+            )
+        })
+        .transpose()
+    }
+
+    fn generated_import_candidate(&self, state: &str) -> Result<Option<ImportCandidate>> {
+        let row = self
+            .connection
+            .query_row(
+                "SELECT a.id, t.sid, a.relative_dir, a.primary_model
+                 FROM tasks t JOIN assets a ON a.id = t.result_asset_id
+                 WHERE t.state = ?1
+                 ORDER BY t.created_at, t.rowid LIMIT 1",
+                [state],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        row.map(|(asset_id, sid, relative_dir, primary_model)| {
+            self.make_import_candidate(
+                asset_id,
+                ImportOwner::Generated { sid },
+                relative_dir,
+                primary_model,
+                state == "importing",
+            )
+        })
+        .transpose()
+    }
+
+    fn make_import_candidate(
+        &self,
+        asset_id: i64,
+        owner: ImportOwner,
+        relative_dir: String,
+        primary_model: String,
+        already_importing: bool,
+    ) -> Result<ImportCandidate> {
+        asset_directory_path(&self.root, &relative_dir)?;
+        let mut statement = self.connection.prepare(
+            "SELECT filename, format FROM asset_files WHERE asset_id = ?1 ORDER BY ordinal",
+        )?;
+        let files = statement
+            .query_map([asset_id], |row| {
+                Ok(AssetFileRecord {
+                    filename: row.get(0)?,
+                    format: row.get(1)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        if !files.iter().any(|file| file.filename == primary_model) {
+            return Err(StorageError::CorruptDatabaseValue);
+        }
+        Ok(ImportCandidate {
+            asset_id,
+            owner,
+            relative_dir,
+            primary_model,
+            files,
+            already_importing,
+        })
+    }
+
+    fn publish_import_current(&self, candidate: &ImportCandidate) -> Result<ImportRecord> {
+        let record = self.import_record(candidate)?;
+        let source = asset_directory_path(&self.root, &candidate.relative_dir)?;
+        let staging = create_unique_directory(&self.assets_root, ".import-current")?;
+        let result = (|| {
+            for file in &candidate.files {
+                let from = source.join(&file.filename);
+                let to = staging.join(&file.filename);
+                copy_and_sync(&from, &to)?;
+            }
+            let primary_format = candidate
+                .files
+                .iter()
+                .find(|file| file.filename == candidate.primary_model)
+                .map(|file| file.format.as_str())
+                .ok_or(StorageError::CorruptDatabaseValue)?;
+            let stable_model = staging.join(&record.model_filename);
+            if candidate.primary_model != record.model_filename {
+                copy_and_sync(&source.join(&candidate.primary_model), &stable_model)?;
+            }
+            if let Some(mtl) = candidate.files.iter().find(|file| file.format == "mtl") {
+                if mtl.filename != "RodinResult.mtl" {
+                    copy_and_sync(
+                        &source.join(&mtl.filename),
+                        &staging.join("RodinResult.mtl"),
+                    )?;
+                }
+            }
+            if let Some(texture_filename) = record.texture_filename.as_deref() {
+                let texture = select_color_texture(&candidate.files)
+                    .ok_or(StorageError::CorruptDatabaseValue)?;
+                if texture.filename != texture_filename {
+                    copy_and_sync(
+                        &source.join(&texture.filename),
+                        &staging.join(texture_filename),
+                    )?;
+                }
+            }
+            let manifest = import_manifest(candidate, &record, primary_format);
+            write_and_sync(&staging.join("manifest.ini"), manifest.as_bytes())?;
+            sync_directory(&staging)?;
+            replace_import_directory(&self.assets_root, &staging)?;
+            Ok(())
+        })();
+        if result.is_err() && staging.exists() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        result.map(|()| record)
+    }
+
+    fn import_record(&self, candidate: &ImportCandidate) -> Result<ImportRecord> {
+        let model_format = candidate
+            .files
+            .iter()
+            .find(|file| file.filename == candidate.primary_model)
+            .map(|file| file.format.as_str())
+            .ok_or(StorageError::CorruptDatabaseValue)?;
+        let texture_filename = select_color_texture(&candidate.files)
+            .map(|file| format!("RodinTexture.{}", stable_extension(&file.format)));
+        Ok(ImportRecord {
+            owner: candidate.owner.clone(),
+            model_filename: format!("RodinResult.{model_format}"),
+            texture_filename,
+        })
     }
 
     fn publish_task_result_with_faults(
@@ -927,6 +1235,118 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn copy_and_sync(source: &Path, destination: &Path) -> Result<()> {
+    fs::copy(source, destination)?;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(destination)?
+        .sync_all()?;
+    Ok(())
+}
+
+fn write_and_sync(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+
+    let mut file = fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn replace_import_directory(assets_root: &Path, staging: &Path) -> Result<()> {
+    let current = assets_root.join("import-current");
+    let backup = assets_root.join(format!(
+        ".import-backup-{}-{}",
+        std::process::id(),
+        monotonic_nonce()
+    ));
+    let had_current = current.exists();
+    if had_current {
+        fs::rename(&current, &backup)?;
+    }
+    if let Err(error) = fs::rename(staging, &current) {
+        if had_current {
+            let _ = fs::rename(&backup, &current);
+        }
+        return Err(error.into());
+    }
+    sync_directory(assets_root)?;
+    if had_current {
+        remove_entry(&backup)?;
+    }
+    Ok(())
+}
+
+fn select_color_texture(files: &[AssetFileRecord]) -> Option<&AssetFileRecord> {
+    let images = files.iter().filter(|file| {
+        matches!(
+            file.format.as_str(),
+            "png" | "jpg" | "jpeg" | "tif" | "tiff" | "bmp"
+        ) && color_texture_rank(&file.filename) < 2
+    });
+    images.min_by_key(|file| color_texture_rank(&file.filename))
+}
+
+fn color_texture_rank(filename: &str) -> u8 {
+    let name = filename.to_ascii_lowercase();
+    if [
+        "normal",
+        "rough",
+        "metal",
+        "opacity",
+        "alpha",
+        "height",
+        "displace",
+        "emissive",
+        "ambientocclusion",
+        "ambient_occlusion",
+    ]
+    .iter()
+    .any(|marker| name.contains(marker))
+    {
+        2
+    } else if [
+        "basecolor",
+        "base_color",
+        "albedo",
+        "diffuse",
+        "color",
+        "texture",
+    ]
+    .iter()
+    .any(|marker| name.contains(marker))
+    {
+        0
+    } else {
+        1
+    }
+}
+
+fn stable_extension(format: &str) -> &str {
+    match format {
+        "jpeg" => "jpg",
+        "tiff" => "tif",
+        other => other,
+    }
+}
+
+fn import_manifest(
+    candidate: &ImportCandidate,
+    record: &ImportRecord,
+    model_format: &str,
+) -> String {
+    let (source, owner_id) = match &candidate.owner {
+        ImportOwner::Inbox { asset_id } => ("inbox", asset_id.to_string()),
+        ImportOwner::Generated { sid } => ("generated", sid.clone()),
+    };
+    format!(
+        "version=1\nsource={source}\nowner={owner_id}\nasset_id={}\nmodel={}\nmodel_format={model_format}\ntexture={}\n",
+        candidate.asset_id,
+        record.model_filename,
+        record.texture_filename.as_deref().unwrap_or("")
+    )
 }
 
 fn migrate(connection: &Connection) -> Result<()> {
@@ -1862,6 +2282,75 @@ mod tests {
             store.fail_task("task-a", 6),
             Err(StorageError::InvalidTaskState)
         ));
+    }
+
+    #[test]
+    fn import_current_is_stable_retryable_and_prefers_the_web_inbox() {
+        let root = TestRoot::new("import-current");
+        let mut store = Store::open(&root.0, 0).expect("open store");
+        processing_task(&mut store, "generated", 0);
+        store
+            .publish_task_result("generated", &[model(MODEL_A)], 1)
+            .expect("publish generated result");
+        let inbox_model = IncomingFile {
+            filename: Some("web-result.obj"),
+            format: "obj",
+            content: MODEL_B,
+            md5: None,
+        };
+        let normal = IncomingFile {
+            filename: Some("web_normal.png"),
+            format: "png",
+            content: "data:image/png;base64,Tk9STUFM",
+            md5: None,
+        };
+        let albedo = IncomingFile {
+            filename: Some("web_albedo.png"),
+            format: "png",
+            content: "data:image/png;base64,QUxCRURP",
+            md5: None,
+        };
+        store
+            .enqueue_inbox(&[inbox_model, normal, albedo], [0.0, 0.0, 0.0], 2)
+            .expect("enqueue web asset");
+
+        let first = store.begin_import(3).expect("begin import").expect("asset");
+        assert!(matches!(first.owner, ImportOwner::Inbox { .. }));
+        assert_eq!(first.model_filename, "RodinResult.obj");
+        assert_eq!(first.texture_filename.as_deref(), Some("RodinTexture.png"));
+        let import_root = root.0.join("assets").join("import-current");
+        assert_eq!(
+            fs::read(import_root.join("RodinResult.obj")).expect("stable OBJ"),
+            b"v 1 1 1\n"
+        );
+        assert_eq!(
+            fs::read(import_root.join("RodinTexture.png")).expect("stable color texture"),
+            b"ALBEDO"
+        );
+        assert!(fs::read_to_string(import_root.join("manifest.ini"))
+            .expect("manifest")
+            .contains("source=inbox\n"));
+
+        let repeated = store.begin_import(4).expect("repeat begin").expect("asset");
+        assert_eq!(repeated, first);
+        store.fail_current_import(5).expect("failed host import");
+        assert_eq!(store.inbox().expect("inbox")[0].state, InboxState::Active);
+        assert_eq!(
+            store.task("generated").expect("task").expect("task").state,
+            TaskState::ResultReady
+        );
+        assert!(import_root.join("RodinResult.obj").is_file());
+
+        store.begin_import(6).expect("retry begin").expect("asset");
+        store.acknowledge_current_import(7).expect("ack web import");
+        assert_eq!(store.inbox().expect("inbox")[0].state, InboxState::Consumed);
+        assert!(!import_root.exists());
+
+        let generated = store
+            .begin_import(8)
+            .expect("begin generated")
+            .expect("generated asset");
+        assert!(matches!(generated.owner, ImportOwner::Generated { .. }));
     }
 
     #[test]

@@ -11,7 +11,10 @@ use std::io;
 
 pub use client::{is_healthy, send_control};
 pub use config::{loopback, ServiceConfig, BUILD_ID};
-pub use daemon::{generate_token, process_exists, read_descriptor, run_daemon, BridgeDescriptor};
+pub use daemon::{
+    detect_zbrush_ancestor, generate_token, process_exists, read_descriptor, run_daemon,
+    BridgeDescriptor,
+};
 pub use preview::{generate_preview, PreviewError};
 
 #[derive(Debug)]

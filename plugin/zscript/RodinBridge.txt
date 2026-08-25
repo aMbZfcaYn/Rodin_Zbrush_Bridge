@@ -1,3 +1,237 @@
-// Rodin Bridge ZScript source placeholder.
-// Functional host implementation begins in Phase 3.
+// Rodin Bridge Phase 3 host adapter. Keep this file ASCII and CRLF.
+
+[VarDef,rbVersion,[ZBrushInfo,0]]
+[VarDef,rbOS,[ZBrushInfo,6]]
+[VarDef,rbSession,[ZBrushInfo,7]]
+[VarDef,rbInstallData,[FileNameResolvePath,"RodinBridgeData/"]]
+[VarDef,rbOutputRoot,""]
+[VarDef,rbSessionRoot,""]
+[VarDef,rbSidecar,""]
+[VarDef,rbLaunchAvailable,0]
+[VarDef,rbImportSucceeded,0]
+[VarDef,rbAckPending,0]
+[VarDef,RBStatusMem,0]
+
+[RoutineDef,RBResolveModernOutputPath,
+    [VarSet,rbOutputRoot,"ZPLUGINDATA_RodinBridge/"]
+]
+
+[RoutineDef,RBResolveLegacyOutputPath,
+    [VarSet,rbOutputRoot,[FileNameResolvePath,"ZPUBLIC_/ZPluginData/RodinBridge/"]]
+]
+
+[RoutineDef,RBResolvePaths,
+    [If,rbVersion>=2026.1,
+        [RoutineCall,RBResolveModernOutputPath]
+        [VarSet,sessionProbe,[FileNameResolvePath,[StrMerge,rbOutputRoot,"sessions/",rbSession,"/x"]]]
+        [VarSet,sessionProbeLength,[StrLength,sessionProbe]]
+        [If,sessionProbeLength>1,
+            [VarSet,rbSessionRoot,[StrExtract,sessionProbe,0,sessionProbeLength-2]]
+        ,
+            [VarSet,rbSessionRoot,""]
+        ]
+        [VarSet,bridgeProbe,[StrMerge,rbSessionRoot,"host/status/bridge.txt"]]
+        [If,[FileExists,bridgeProbe],
+        ,
+            [VarSet,sessionProbe,[FileNameResolvePath,[StrMerge,rbInstallData,"../../../PluginData/RodinBridge/sessions/",rbSession,"/x"]]]
+            [VarSet,sessionProbeLength,[StrLength,sessionProbe]]
+            [If,sessionProbeLength>1,
+                [VarSet,rbSessionRoot,[StrExtract,sessionProbe,0,sessionProbeLength-2]]
+            ,
+                [VarSet,rbSessionRoot,""]
+            ]
+        ]
+    ,
+        [RoutineCall,RBResolveLegacyOutputPath]
+        [VarSet,rbSessionRoot,[StrMerge,rbOutputRoot,"sessions/",rbSession,"/"]]
+    ]
+    [If,rbOS==0,
+        [VarSet,rbSidecar,[StrMerge,rbInstallData,"bin/rodin-bridge.exe"]]
+    ,
+        [VarSet,rbSidecar,[StrMerge,rbInstallData,"bin/rodin-bridge"]]
+    ]
+]
+
+[RoutineDef,RBRunBridge,
+    [RoutineCall,RBResolvePaths]
+    [VarSet,rbLaunchAvailable,0]
+    [If,[FileExists,rbSidecar],
+        [VarSet,quote,[StrFromAsc,34]]
+        [If,rbVersion>=2026.1,
+            [VarSet,argsA,[StrMerge,rbSidecar," --host-version ",quote,rbVersion,quote]]
+            [VarSet,argsB,[StrMerge," --session ",quote,rbSession,quote," ",commandName]]
+        ,
+            [VarSet,argsA,[StrMerge,rbSidecar," --root ",quote,rbSessionRoot,quote]]
+            [VarSet,argsB,[StrMerge," --host-version ",quote,rbVersion,quote," ",commandName]]
+        ]
+        [VarSet,command,[StrMerge,argsA,argsB]]
+        [If,[StrLength,command]<255,
+            [ShellExecute,command]
+            [VarSet,rbLaunchAvailable,1]
+        ,
+            [Note,"Rodin Bridge command path is too long. Move the ZBrush Asset Directory to a shorter path.",,3]
+        ]
+    ,
+        [Note,"Rodin Bridge sidecar is missing. Reinstall the plugin and verify the signed binary.",,3]
+    ]
+,commandName]
+
+[RoutineDef,RBReadShortText,
+    [If,[FileExists,textPath],
+        [If,[MemGetSize,RBStatusMem],[MemDelete,RBStatusMem]]
+        [MemCreateFromFile,RBStatusMem,textPath]
+        [VarSet,statusText,""]
+        [MemReadString,RBStatusMem,statusText,0,0,0,255]
+        [MemDelete,RBStatusMem]
+        [Note,statusText,,3]
+    ,
+        [Note,fallbackText,,3]
+    ]
+,textPath,fallbackText]
+
+[RoutineDef,RBOpenRodin,
+    [RoutineCall,RBRunBridge,"open"]
+    [If,rbLaunchAvailable,[NoteBar,"Opening Rodin in the default browser."]]
+]
+
+[RoutineDef,RBShowStatus,
+    [RoutineCall,RBRunBridge,"status"]
+    [If,rbLaunchAvailable,
+        [VarSet,statusRoot,[StrMerge,rbSessionRoot,"host/status/"]]
+        [VarSet,errorPath,[StrMerge,statusRoot,"error.txt"]]
+        [VarSet,summaryPath,[StrMerge,statusRoot,"summary.txt"]]
+        [VarSet,importPath,[StrMerge,statusRoot,"import.txt"]]
+        [VarSet,taskPath,[StrMerge,statusRoot,"task.txt"]]
+        [VarSet,bridgePath,[StrMerge,statusRoot,"bridge.txt"]]
+        [If,[FileExists,errorPath],
+            [RoutineCall,RBReadShortText,errorPath,"Rodin Bridge failed to start. Verify the binary signature and local ports."]
+        ,
+            [If,[FileExists,summaryPath],
+                [RoutineCall,RBReadShortText,summaryPath,"Rodin Bridge status is unknown."]
+            ,
+                [If,[FileExists,taskPath],
+                    [RoutineCall,RBReadShortText,taskPath,"Rodin task status is unknown."]
+                ,
+                    [If,[FileExists,importPath],
+                        [RoutineCall,RBReadShortText,importPath,"Rodin import status is unknown."]
+                    ,
+                        [RoutineCall,RBReadShortText,bridgePath,"Sidecar status is unavailable. Verify trust settings and local ports, then retry."]
+                    ]
+                ]
+            ]
+        ]
+    ]
+]
+
+[RoutineDef,RBApplyTexture,
+    [If,[FileExists,texturePath],
+        [FileNameSetNext,texturePath]
+        [IPress,"Texture:Import"]
+        [IUpdate,1,1]
+        [VarSet,textureMax,[IGetMax,"Texture:Item Info"]]
+        [If,textureMax>0,
+            [ISet,"Texture:Item Info",textureMax]
+            [IPress,"Texture:Flp V"]
+            [VarSet,textureName,[IGetTitle,"Texture:Item Info"]]
+            [VarSet,textureLength,[StrLength,textureName]]
+            [If,textureLength>2,
+                [VarSet,textureName,[StrExtract,textureName,0,textureLength-2]]
+                [IPress,"Tool:Texture Map:TextureMap"]
+                [IClick,[StrMerge,"PopUp:",textureName]]
+                [If,[IGet,"Tool:Texture Map:Texture On"]==0,
+                    [IPress,"Tool:Texture Map:Texture On"]
+                ]
+            ]
+        ]
+    ]
+,texturePath]
+
+[RoutineDef,RBApplyPreparedTexture,
+    [VarSet,textureRoot,[StrMerge,importRoot,"RodinTexture"]]
+    [VarSet,textureFound,0]
+    [VarSet,texturePath,[StrMerge,textureRoot,".png"]]
+    [If,[FileExists,texturePath],[VarSet,textureFound,1]]
+    [If,textureFound==0,
+        [VarSet,texturePath,[StrMerge,textureRoot,".jpg"]]
+        [If,[FileExists,texturePath],[VarSet,textureFound,1]]
+    ]
+    [If,textureFound==0,
+        [VarSet,texturePath,[StrMerge,textureRoot,".tif"]]
+        [If,[FileExists,texturePath],[VarSet,textureFound,1]]
+    ]
+    [If,textureFound==0,
+        [VarSet,texturePath,[StrMerge,textureRoot,".bmp"]]
+        [If,[FileExists,texturePath],[VarSet,textureFound,1]]
+    ]
+    [If,textureFound,[RoutineCall,RBApplyTexture,texturePath]]
+,importRoot]
+
+[RoutineDef,RBImportPreparedOBJ,
+    [VarSet,rbImportSucceeded,0]
+    [VarSet,modelPath,[StrMerge,importRoot,"RodinResult.obj"]]
+    [If,[FileExists,modelPath],
+        [VarSet,beforeTool,[ToolGetActiveIndex]]
+        [VarSet,beforeSubTool,[SubToolGetID]]
+        [VarSet,beforePoints,[Mesh3DGet,0]]
+        [FileNameSetNext,modelPath]
+        [IPress,"Tool:Import"]
+        [IUpdate,1,1]
+        [VarSet,afterTool,[ToolGetActiveIndex]]
+        [VarSet,afterSubTool,[SubToolGetID]]
+        [VarSet,afterPoints,[Mesh3DGet,0]]
+        [If,(afterPoints>0)&&((afterTool!=beforeTool)||(afterSubTool!=beforeSubTool)||(afterPoints!=beforePoints)),
+            [VarSet,rbImportSucceeded,1]
+            [RoutineCall,RBApplyPreparedTexture,importRoot]
+        ]
+    ]
+,importRoot]
+
+[RoutineDef,RBImportResult,
+    [VarSet,statusRoot,[StrMerge,rbSessionRoot,"host/status/"]]
+    [VarSet,importReady,[StrMerge,statusRoot,"import.ready"]]
+    [VarSet,importRoot,[StrMerge,rbSessionRoot,"assets/import-current/"]]
+    [If,rbAckPending,
+        [If,[FileExists,importReady],
+            [NoteBar,"Finishing the previous Rodin import."]
+            [RoutineCall,RBRunBridge,"ack-import"]
+        ,
+            [VarSet,rbAckPending,0]
+        ]
+    ]
+    [If,rbAckPending==0,
+        [RoutineCall,RBRunBridge,"begin-import"]
+        [If,rbLaunchAvailable,
+            [If,[FileExists,importReady],
+                [RoutineCall,RBImportPreparedOBJ,importRoot]
+                [If,rbImportSucceeded,
+                    [VarSet,rbAckPending,1]
+                    [RoutineCall,RBRunBridge,"ack-import"]
+                    [Note,"Rodin OBJ imported. A returned color texture was applied when available.",,2]
+                ,
+                    [RoutineCall,RBRunBridge,"fail-import"]
+                    [Note,"OBJ import could not be verified. The asset was retained for retry.",,3]
+                ]
+            ,
+                [NoteBar,"Preparing the next Rodin asset for import."]
+            ]
+        ]
+    ]
+]
+
+[RoutineDef,RBShowDiagnostics,
+    [RoutineCall,RBRunBridge,"diagnose"]
+    [If,rbLaunchAvailable,
+        [VarSet,diagnosticsPath,[StrMerge,rbSessionRoot,"host/status/diagnostics.txt"]]
+        [RoutineCall,RBReadShortText,diagnosticsPath,"Diagnostics are being prepared."]
+    ]
+]
+
+[ISubPalette,"ZPlugin:Rodin Bridge"]
+[IButton,"ZPlugin:Rodin Bridge:Open Rodin","Open Rodin in the default browser",[RoutineCall,RBOpenRodin],,.5]
+[IButton,"ZPlugin:Rodin Bridge:Status","Show current Bridge and task status",[RoutineCall,RBShowStatus],,.5]
+[IButton,"ZPlugin:Rodin Bridge:Import Result","Import the next web asset first, then a generated result",[RoutineCall,RBImportResult],,.5]
+[IButton,"ZPlugin:Rodin Bridge:Diagnostics","Generate and show a redacted diagnostic summary",[RoutineCall,RBShowDiagnostics],,.5]
+
+[RoutineCall,RBResolvePaths]
+[RoutineCall,RBRunBridge,"ensure"]
 

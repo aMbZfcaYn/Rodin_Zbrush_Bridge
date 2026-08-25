@@ -1,4 +1,6 @@
+use std::ffi::OsString;
 use std::fs;
+use std::net::TcpListener as StdTcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -10,6 +12,12 @@ use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::Message;
+
+static PROCESS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn process_test_guard() -> tokio::sync::MutexGuard<'static, ()> {
+    PROCESS_TEST_LOCK.lock().await
+}
 
 struct TestRoot(PathBuf);
 
@@ -53,23 +61,66 @@ fn spawn_daemon(root: &Path) -> Child {
 }
 
 async fn run_ensure(root: PathBuf) -> std::process::ExitStatus {
+    run_cli(root, &["ensure"]).await
+}
+
+async fn run_cli(root: PathBuf, arguments: &[&str]) -> std::process::ExitStatus {
+    run_cli_binary(binary(), root, arguments).await
+}
+
+async fn run_cli_binary(
+    executable: PathBuf,
+    root: PathBuf,
+    arguments: &[&str],
+) -> std::process::ExitStatus {
+    let mut owned = vec![OsString::from("--root"), root.into_os_string()];
+    owned.extend(arguments.iter().map(OsString::from));
+    run_binary(executable, owned).await
+}
+
+async fn run_binary(executable: PathBuf, arguments: Vec<OsString>) -> std::process::ExitStatus {
     tokio::time::timeout(
         Duration::from_secs(15),
         tokio::task::spawn_blocking(move || {
-            Command::new(binary())
-                .arg("--root")
-                .arg(root)
-                .arg("ensure")
+            let mut command = Command::new(executable);
+            command.args(arguments);
+            command
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
-                .expect("run ensure")
+                .expect("run CLI")
         }),
     )
     .await
     .expect("ensure timeout")
     .expect("join ensure")
+}
+
+fn directory_snapshot(root: &Path) -> Vec<(PathBuf, u64)> {
+    fn visit(root: &Path, current: &Path, output: &mut Vec<(PathBuf, u64)>) {
+        let mut entries = fs::read_dir(current)
+            .expect("read install directory")
+            .map(|entry| entry.expect("install entry"))
+            .collect::<Vec<_>>();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            if path.is_dir() {
+                visit(root, &path, output);
+            } else {
+                output.push((
+                    path.strip_prefix(root)
+                        .expect("relative install path")
+                        .to_owned(),
+                    entry.metadata().expect("install metadata").len(),
+                ));
+            }
+        }
+    }
+    let mut output = Vec::new();
+    visit(root, root, &mut output);
+    output
 }
 
 async fn wait_process_exit(process_id: u32) {
@@ -148,6 +199,7 @@ fn model(sid: Option<&str>, name: &str) -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forced_kill_and_restart_preserve_task_result_and_inbox_fifo() {
+    let _guard = process_test_guard().await;
     let root = TestRoot::new("kill-restart");
     let mut first = spawn_daemon(&root.0);
     let first_descriptor = wait_descriptor(&root.0, None).await;
@@ -214,6 +266,7 @@ async fn forced_kill_and_restart_preserve_task_result_and_inbox_fifo() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ensure_reuses_matching_build_and_gracefully_replaces_mismatch() {
+    let _guard = process_test_guard().await;
     let root = TestRoot::new("ensure");
     assert!(run_ensure(root.0.clone()).await.success());
     let first = wait_descriptor(&root.0, None).await;
@@ -243,4 +296,150 @@ async fn ensure_reuses_matching_build_and_gracefully_replaces_mismatch() {
     .await
     .expect("shutdown replacement");
     wait_process_exit(replaced.pid).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_command_restarts_a_killed_daemon_and_writes_host_projections() {
+    let _guard = process_test_guard().await;
+    let root = TestRoot::new("status-restart");
+    let mut daemon = spawn_daemon(&root.0);
+    let killed = wait_descriptor(&root.0, None).await;
+    daemon.kill().expect("kill daemon");
+    daemon.wait().expect("wait killed daemon");
+
+    assert!(run_cli(
+        root.0.clone(),
+        &[
+            "--host-version",
+            "2026.1",
+            "--session",
+            "test-session",
+            "status"
+        ]
+    )
+    .await
+    .success());
+    let restarted = wait_descriptor(&root.0, Some(killed.pid)).await;
+    assert_ne!(restarted.pid, killed.pid);
+    assert!(root.0.join("host/status/bridge.txt").is_file());
+    assert!(root.0.join("host/status/task.txt").is_file());
+    assert!(root.0.join("host/status/import.txt").is_file());
+    send_control(
+        &restarted,
+        &json!({"command":"shutdown"}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("shutdown restarted daemon");
+    wait_process_exit(restarted.pid).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rejected_host_command_writes_an_actionable_ascii_error_projection() {
+    let _guard = process_test_guard().await;
+    let root = TestRoot::new("host-error");
+    assert!(!run_cli(root.0.clone(), &["begin-import"]).await.success());
+    let error = fs::read_to_string(root.0.join("host/status/error.txt")).expect("error projection");
+    assert!(error.is_ascii());
+    assert!(error.contains("code=command_rejected"));
+    assert!(error.contains("action="));
+    let descriptor = read_descriptor(&root.0).expect("daemon descriptor");
+    send_control(
+        &descriptor,
+        &json!({"command":"shutdown"}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("shutdown daemon");
+    wait_process_exit(descriptor.pid).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn installed_sidecar_keeps_its_install_tree_read_only_during_normal_operation() {
+    let _guard = process_test_guard().await;
+    let root = TestRoot::new("read-only-install");
+    let install_root = root.0.join("install/RodinBridgeData/bin");
+    fs::create_dir_all(&install_root).expect("create install tree");
+    let installed = install_root.join(binary().file_name().expect("binary file name"));
+    fs::copy(binary(), &installed).expect("copy sidecar to install tree");
+    let before = directory_snapshot(&root.0.join("install"));
+    let session_root = root.0.join("user-output/session");
+    assert!(run_cli_binary(installed, session_root.clone(), &["status"])
+        .await
+        .success());
+    let after = directory_snapshot(&root.0.join("install"));
+    assert_eq!(after, before);
+    let descriptor = read_descriptor(&session_root).expect("daemon descriptor");
+    send_control(
+        &descriptor,
+        &json!({"command":"shutdown"}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("shutdown installed daemon");
+    wait_process_exit(descriptor.pid).await;
+    assert_eq!(directory_snapshot(&root.0.join("install")), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn modern_session_arguments_derive_the_official_writable_root() {
+    let _guard = process_test_guard().await;
+    let root = TestRoot::new("modern-derived-root");
+    let asset_root = root.0.join("asset-root");
+    let zplugs = asset_root.join("ZStartup/ZPlugs64");
+    let install_root = zplugs.join("RodinBridgeData/bin");
+    fs::create_dir_all(&install_root).expect("create standard install tree");
+    let installed = install_root.join(binary().file_name().expect("binary file name"));
+    fs::copy(binary(), &installed).expect("copy sidecar to standard install tree");
+    let before = directory_snapshot(&zplugs);
+
+    let status = run_binary(
+        installed,
+        vec![
+            OsString::from("--host-version"),
+            OsString::from("2026.1"),
+            OsString::from("--session"),
+            OsString::from("modern-session"),
+            OsString::from("--no-open-browser"),
+            OsString::from("status"),
+        ],
+    )
+    .await;
+    assert!(status.success());
+
+    let session_root = asset_root.join("PluginData/RodinBridge/sessions/modern-session");
+    let descriptor = read_descriptor(&session_root).expect("derived daemon descriptor");
+    assert!(session_root.join("host/status/bridge.txt").is_file());
+    assert_eq!(directory_snapshot(&zplugs), before);
+    send_control(
+        &descriptor,
+        &json!({"command":"shutdown"}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("shutdown derived-root daemon");
+    wait_process_exit(descriptor.pid).await;
+    assert_eq!(directory_snapshot(&zplugs), before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exhausted_production_ports_fail_closed_without_leaking_the_startup_secret() {
+    let _guard = process_test_guard().await;
+    let reservations = (61_863..=61_872)
+        .map(|port| StdTcpListener::bind(("127.0.0.1", port)).expect("reserve production port"))
+        .collect::<Vec<_>>();
+    let root = TestRoot::new("ports-exhausted");
+
+    assert!(!run_cli(root.0.clone(), &["status"]).await.success());
+    assert!(read_descriptor(&root.0).is_err());
+    let error = fs::read_to_string(root.0.join("host/status/error.txt"))
+        .expect("port exhaustion error projection");
+    assert!(error.contains("code=sidecar_start_failed"));
+    assert!(error.contains("Rodin ports are available"));
+    assert!(!fs::read_dir(&root.0)
+        .expect("session root")
+        .map(|entry| entry.expect("session entry").file_name())
+        .any(|name| name.to_string_lossy().ends_with(".token")));
+
+    drop(reservations);
 }

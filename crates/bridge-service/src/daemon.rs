@@ -18,7 +18,7 @@ use bridge_protocol::{
     send_model_response, task_response, AssetFiles, ConditionType, FilePayload, ProtocolError,
     PublicRequest, TaskConfig,
 };
-use bridge_storage::{IncomingFile, Store};
+use bridge_storage::{ImportOwner, ImportRecord, IncomingFile, Store, SCHEMA_VERSION};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sysinfo::{Pid, ProcessesToUpdate, System};
@@ -48,9 +48,12 @@ struct SharedState {
     panel: Arc<RwLock<PanelState>>,
     connections: Arc<AsyncMutex<HashMap<u64, ConnectionHandle>>>,
     next_connection_id: Arc<AtomicU64>,
+    projection_revision: Arc<AtomicU64>,
+    projection_lock: Arc<AsyncMutex<()>>,
     shutdown: watch::Sender<bool>,
     service_config: Arc<ServiceConfig>,
     token: Arc<str>,
+    public_port: u16,
 }
 
 #[derive(Clone)]
@@ -74,10 +77,30 @@ enum ConnectionCommand {
 enum ControlCommand {
     Health,
     Shutdown,
-    SubmitTask { sid: String, task: Value },
-    Cancel { sid: String },
-    Clear { sid: String },
-    Preview { input: String, output: String },
+    OpenRodin,
+    Status,
+    BeginImport,
+    AckImport,
+    FailImport,
+    Diagnose {
+        host_version: Option<String>,
+        host_os: Option<String>,
+        session: Option<String>,
+    },
+    SubmitTask {
+        sid: String,
+        task: Value,
+    },
+    Cancel {
+        sid: String,
+    },
+    Clear {
+        sid: String,
+    },
+    Preview {
+        input: String,
+        output: String,
+    },
     Maintain,
 }
 
@@ -100,9 +123,12 @@ pub async fn run_daemon(config: ServiceConfig, token: String) -> ServiceResult<(
         })),
         connections: Arc::new(AsyncMutex::new(HashMap::new())),
         next_connection_id: Arc::new(AtomicU64::new(1)),
+        projection_revision: Arc::new(AtomicU64::new(1)),
+        projection_lock: Arc::new(AsyncMutex::new(())),
         shutdown,
         service_config: Arc::new(config.clone()),
         token: Arc::from(token.clone()),
+        public_port,
     };
 
     let descriptor = BridgeDescriptor {
@@ -114,6 +140,7 @@ pub async fn run_daemon(config: ServiceConfig, token: String) -> ServiceResult<(
         started_at: now(),
     };
     write_descriptor(&config.session_root, &descriptor)?;
+    update_status_projections(&state, public_port).await;
 
     let public_app = Router::new()
         .route("/", get(public_upgrade))
@@ -311,14 +338,16 @@ async fn fetch_task(state: &SharedState, compatibility_mode: bool) -> Value {
         Ok(Some((record.sid, payload)))
     })
     .await;
-    match result {
+    let response = match result {
         Ok(Ok(Some((sid, payload)))) => serde_json::from_str(&payload)
             .map_err(|_| ProtocolError::InvalidMessage)
             .and_then(|task| task_response(&sid, task, compatibility_mode))
             .unwrap_or_else(|_| request_failed_response("fetch_task", Some(&sid))),
         Ok(Ok(None)) => no_task_response(),
         _ => request_failed_response("fetch_task", None),
-    }
+    };
+    update_status_projections(state, state.public_port).await;
+    response
 }
 
 async fn accept_asset(state: &SharedState, request: bridge_protocol::SendModelRequest) -> Value {
@@ -331,11 +360,13 @@ async fn accept_asset(state: &SharedState, request: bridge_protocol::SendModelRe
     let work_sid = response_sid.clone();
     let result =
         tokio::task::spawn_blocking(move || persist_asset(store, work_sid, files, location)).await;
-    match result {
+    let response = match result {
         Ok((sid, true)) => send_model_response(sid.as_deref(), true),
         Ok((sid, false)) => send_model_response(sid.as_deref(), false),
         Err(_) => send_model_response(response_sid.as_deref(), false),
-    }
+    };
+    update_status_projections(state, state.public_port).await;
+    response
 }
 
 fn persist_asset(
@@ -371,12 +402,26 @@ async fn control_command(
     if !authorized(&headers, &state.token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    let is_shutdown = matches!(&command, ControlCommand::Shutdown);
     let response = match command {
         ControlCommand::Health => control_health(&state).await,
         ControlCommand::Shutdown => {
             let _ = state.shutdown.send(true);
             json!({"ok":true})
         }
+        ControlCommand::OpenRodin => {
+            let browser_live = wake_browser(&state).await;
+            json!({"ok":true,"browser_live":browser_live})
+        }
+        ControlCommand::Status => control_status(&state).await,
+        ControlCommand::BeginImport => import_command(&state, ImportAction::Begin).await,
+        ControlCommand::AckImport => import_command(&state, ImportAction::Acknowledge).await,
+        ControlCommand::FailImport => import_command(&state, ImportAction::Fail).await,
+        ControlCommand::Diagnose {
+            host_version,
+            host_os,
+            session,
+        } => diagnose(&state, host_version, host_os, session).await,
         ControlCommand::SubmitTask { sid, task } => submit_task(&state, sid, task).await,
         ControlCommand::Cancel { sid } => {
             mutate_store(&state, move |store| store.skip_task(&sid, now())).await
@@ -393,6 +438,9 @@ async fn control_command(
         }
         ControlCommand::Maintain => run_maintenance(&state).await,
     };
+    if !is_shutdown {
+        update_status_projections(&state, state.public_port).await;
+    }
     Json(response).into_response()
 }
 
@@ -413,6 +461,238 @@ async fn control_health(state: &SharedState) -> Value {
         }),
         _ => json!({"ok":false,"error":"storage_unavailable"}),
     }
+}
+
+async fn control_status(state: &SharedState) -> Value {
+    let store = state.store.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let store = store.lock().map_err(|_| ())?;
+        let stats = store.stats().map_err(|_| ())?;
+        let task = store.current_task().map_err(|_| ())?;
+        let importable = store.has_importable_asset().map_err(|_| ())?;
+        Ok::<_, ()>((stats, task, importable))
+    })
+    .await;
+    match result {
+        Ok(Ok((stats, task, importable))) => json!({
+            "ok":true,
+            "task_status":task.as_ref().map_or("idle", |task| task.state_name()),
+            "task_sid":task.as_ref().map(|task| task.sid.as_str()),
+            "inbox_items":stats.inbox_items,
+            "importable":importable,
+        }),
+        _ => json!({"ok":false,"error":"storage_unavailable"}),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ImportAction {
+    Begin,
+    Acknowledge,
+    Fail,
+}
+
+async fn import_command(state: &SharedState, action: ImportAction) -> Value {
+    let store = state.store.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let mut store = store.lock().map_err(|_| ())?;
+        match action {
+            ImportAction::Begin => store.begin_import(now()).map_err(|_| ()),
+            ImportAction::Acknowledge => store
+                .acknowledge_current_import(now())
+                .map(Some)
+                .map_err(|_| ()),
+            ImportAction::Fail => store.fail_current_import(now()).map(Some).map_err(|_| ()),
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(Some(record))) => import_response(record),
+        Ok(Ok(None)) => json!({"ok":false,"error":"no_importable_asset"}),
+        _ => json!({"ok":false,"error":"import_state_rejected"}),
+    }
+}
+
+fn import_response(record: ImportRecord) -> Value {
+    let (source, owner) = match record.owner {
+        ImportOwner::Inbox { asset_id } => ("inbox", asset_id.to_string()),
+        ImportOwner::Generated { sid } => ("generated", sid),
+    };
+    json!({
+        "ok":true,
+        "source":source,
+        "owner":owner,
+        "model":record.model_filename,
+        "texture":record.texture_filename,
+    })
+}
+
+async fn diagnose(
+    state: &SharedState,
+    host_version: Option<String>,
+    host_os: Option<String>,
+    session: Option<String>,
+) -> Value {
+    let connections = state.connections.lock().await.len();
+    let store = state.store.clone();
+    let root = state.service_config.session_root.clone();
+    let public_port = state.public_port;
+    let revision = state.projection_revision.fetch_add(1, Ordering::Relaxed);
+    let result = tokio::task::spawn_blocking(move || {
+        let store = store.lock().map_err(|_| ())?;
+        let stats = store.stats().map_err(|_| ())?;
+        let task_status = store
+            .current_task()
+            .map_err(|_| ())?
+            .map_or("idle", |task| task.state_name());
+        let executable_readable = std::env::current_exe().is_ok_and(|path| path.is_file());
+        let output_directory_writable = output_directory_is_writable(&root);
+        let host_version = diagnostic_value(host_version.as_deref());
+        let host_os = diagnostic_value(host_os.as_deref());
+        let session_hash = session
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(hash_diagnostic_value)
+            .unwrap_or_else(|| "unavailable".to_owned());
+        let body = format!(
+            "plugin_version=0.0.0\nsidecar_build_id={BUILD_ID}\nschema_version={SCHEMA_VERSION}\n\
+             host_version={host_version}\nhost_os={host_os}\nhost_arch={}\nsession_hash={session_hash}\n\
+             public_port={public_port}\nconnections={connections}\ntask_status={task_status}\n\
+             inbox_items={}\ninstall_resources_readable={}\noutput_directory_writable={}\n\
+             signature_status=not_checked_development_build\nrecent_error=none\n",
+            std::env::consts::ARCH,
+            stats.inbox_items,
+            u8::from(executable_readable),
+            u8::from(output_directory_writable),
+        );
+        write_projection(&root, "diagnostics.txt", &body, revision).map_err(|_| ())
+    })
+    .await;
+    json!({"ok":matches!(result, Ok(Ok(())))})
+}
+
+fn diagnostic_value(value: Option<&str>) -> String {
+    value
+        .unwrap_or("unavailable")
+        .chars()
+        .filter(|character| character.is_ascii_graphic() && !matches!(character, '=' | '\\'))
+        .take(64)
+        .collect::<String>()
+}
+
+fn hash_diagnostic_value(value: &str) -> String {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in value.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+async fn update_status_projections(state: &SharedState, public_port: u16) {
+    let _projection_guard = state.projection_lock.lock().await;
+    let connections = state.connections.lock().await.len();
+    let revision = state.projection_revision.fetch_add(1, Ordering::Relaxed);
+    let root = state.service_config.session_root.clone();
+    let store = state.store.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        let store = store.lock().map_err(|_| ())?;
+        let task = store.current_task().map_err(|_| ())?;
+        let current_import = store.has_current_import().map_err(|_| ())?;
+        let importable = store.has_importable_asset().map_err(|_| ())?;
+        let bridge = format!(
+            "status=ready\nbuild_id={BUILD_ID}\npublic_port={public_port}\nconnections={connections}\nrevision={revision}\n"
+        );
+        let (task_status, sid, detail) = task.as_ref().map_or(
+            ("idle", "", "No active generation task"),
+            |task| {
+                let detail = match task.state_name() {
+                    "pending" => "Waiting for Rodin webpage",
+                    "processing" => "Rodin webpage is processing",
+                    "result_ready" => "Generated result is ready",
+                    "importing" => "Generated result import is locked",
+                    _ => "Task state updated",
+                };
+                (task.state_name(), task.sid.as_str(), detail)
+            },
+        );
+        let task_body = format!(
+            "status={task_status}\nsid={sid}\ndetail={detail}\nrevision={revision}\n"
+        );
+        let import_status = if current_import {
+            "importing"
+        } else if importable {
+            "available"
+        } else {
+            "none"
+        };
+        let import_body = format!(
+            "status={import_status}\npriority=web_inbox_then_generated\nrevision={revision}\n"
+        );
+        let current_sid = format!("sid={sid}\nrevision={revision}\n");
+        let summary = format!(
+            "bridge=ready\ntask={task_status}\nsid={sid}\nimport={import_status}\n\
+             priority=web_inbox_then_generated\ndetail={detail}\nrevision={revision}\n"
+        );
+        write_projection(&root, "bridge.txt", &bridge, revision).map_err(|_| ())?;
+        write_projection(&root, "task.txt", &task_body, revision).map_err(|_| ())?;
+        write_projection(&root, "import.txt", &import_body, revision).map_err(|_| ())?;
+        write_projection(&root, "current_sid.txt", &current_sid, revision).map_err(|_| ())?;
+        write_projection(&root, "summary.txt", &summary, revision).map_err(|_| ())?;
+        let import_ready = root.join("host").join("status").join("import.ready");
+        if current_import {
+            write_projection(&root, "import.ready", "ready=1\n", revision).map_err(|_| ())?;
+        } else if import_ready.exists() {
+            fs::remove_file(import_ready).map_err(|_| ())?;
+        }
+        let error = root.join("host").join("status").join("error.txt");
+        if error.exists() {
+            let _ = fs::remove_file(error);
+        }
+        Ok::<(), ()>(())
+    })
+    .await;
+}
+
+fn output_directory_is_writable(root: &Path) -> bool {
+    let status_root = root.join("host").join("status");
+    if fs::create_dir_all(&status_root).is_err() {
+        return false;
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let probe = status_root.join(format!(".write-probe-{}-{nonce}", std::process::id()));
+    let result = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)?;
+        file.write_all(b"probe")?;
+        file.sync_all()?;
+        drop(file);
+        fs::remove_file(&probe)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(probe);
+    }
+    result.is_ok()
+}
+
+fn write_projection(root: &Path, name: &str, body: &str, revision: u64) -> std::io::Result<()> {
+    let status_root = root.join("host").join("status");
+    fs::create_dir_all(&status_root)?;
+    let target = status_root.join(name);
+    let temporary = status_root.join(format!(".{name}.{revision}.tmp"));
+    let mut file = fs::File::create(&temporary)?;
+    file.write_all(body.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    if target.exists() {
+        fs::remove_file(&target)?;
+    }
+    fs::rename(temporary, target)
 }
 
 async fn submit_task(state: &SharedState, sid: String, task: Value) -> Value {
@@ -562,6 +842,24 @@ pub fn process_exists(process_id: u32) -> bool {
     let pid = Pid::from_u32(process_id);
     system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
     system.process(pid).is_some()
+}
+
+#[must_use]
+pub fn detect_zbrush_ancestor(process_id: u32) -> Option<u32> {
+    let mut system = System::new();
+    system.refresh_processes(ProcessesToUpdate::All, true);
+    let mut current = Pid::from_u32(process_id);
+    for _ in 0..8 {
+        let process = system.process(current)?;
+        let parent = process.parent()?;
+        let parent_process = system.process(parent)?;
+        let name = parent_process.name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with("zbrush") {
+            return Some(parent.as_u32());
+        }
+        current = parent;
+    }
+    None
 }
 
 fn authorized(headers: &HeaderMap, token: &str) -> bool {

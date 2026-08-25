@@ -1,0 +1,155 @@
+# Phase 3 实现与 Gate P3 证据
+
+状态：**Phase 3 代码与自动化验证已完成；已获 Phase 4 开发准入，Gate P3 尚未完全满足。**
+
+日期：2026-08-25
+
+本文件只记录 Phase 3 的最小 ZScript 适配器、私有导入契约和当前可追溯证据。
+本任务没有实现 Phase 4，也不把静态检查、mock 或独立 sidecar 进程测试描述为 ZBrush
+实机通过。
+
+## 1. 已实现范围
+
+- `plugin/zscript/RodinBridge.txt` 为严格 ASCII + CRLF，面板只包含 Open Rodin、
+  Status、Import Result 和 Diagnostics。
+- ZScript 使用 `ZBrushInfo,0/6/7` 检测版本、OS 和 session；2026.1+ 的
+  `ZPLUGINDATA_RodinBridge/` 只在版本保护 routine 中求值，legacy 分支使用
+  `ZPUBLIC_/ZPluginData/RodinBridge/`。
+- ZScript 只从只读 `RodinBridgeData/bin/` 启动短生命周期 sidecar CLI；所有运行写入
+  由 sidecar 定向到官方 session root。2026.1+ 使用短命令并由标准 Asset Directory
+  安装布局和安全 session 推导 root；legacy 分支继续显式传入绝对 `--root`。
+- CLI 实现 `open`、`status`、`begin-import`、`ack-import`、`fail-import` 和
+  `diagnose`；除 `ensure` 外，连接失败时自动 ensure 并重试一次。
+- daemon 原子生成 `host/status/` 简短投影和 `assets/import-current/` 稳定导入目录。
+- daemon 串行生成同一 revision 的状态投影，Diagnostics 会实际探测 session 输出目录，
+  不把常量值当作可写性结果。
+- 导入选择固定为网页直送 active asset 优先，其次生成结果；同一导入锁在 ACK 前不会
+  被下一项覆盖。
+- OBJ、原始 MTL/贴图和其他通道全部保留；同时发布 `RodinResult.obj`、
+  `RodinResult.mtl` 和确定性选择的 `RodinTexture.*` 别名。
+- ZScript 只在用户点击 Import Result 后同步调用 `Tool:Import`。只有 OBJ 导入后
+  Tool/SubTool/point 探测出现可验证变化才发送 ACK；不确定或失败时发送
+  `fail-import`，资产回到可重试状态。已确认导入后的 ACK 若尚未完成，后续点击只会
+  重试 ACK，不会再次调用 `Tool:Import`。
+- Diagnostics 只输出版本、build/schema、宿主元数据、session hash、端口、连接数、
+  状态、队列数量和能力检查，不输出 token、绝对路径或用户内容。
+
+## 2. 自动化证据
+
+当前改动新增并通过以下验证：
+
+- storage 单元测试：稳定导入目录、网页直送优先、颜色贴图选择、重复 begin 幂等、
+  fail 后保留、ACK 后消费及下一来源提升。
+- 私有 control 黑盒测试：真实 loopback control API 下 begin/fail/retry/ACK 全流程；
+  fail 后 `importable=true` 且 OBJ 保留，ACK 后才移除导入目录。
+- 进程测试：Windows sidecar 实际启动、复用、强制 kill、自动重启、正常退出；状态投影
+  在重启后恢复。
+- 安装树测试：从模拟的只读发布布局运行复制后的 sidecar，启动、status 和 shutdown
+  前后安装树文件集合与大小完全一致；2026.1+ 的实际短参数进程测试也能推导官方
+  session root，运行数据只出现在该目录。
+- 端口测试：固定 loopback 端口被占用时 daemon fail closed；扫描范围会选择下一个端口；
+  `61863-61872` 全部占满时真实 CLI 失败并写出可操作错误，且不残留启动 token。
+- 错误投影测试：宿主命令被拒绝时生成 ASCII `error.txt`，含稳定错误码和操作建议。
+- ZScript 静态测试：ASCII、CRLF、括号/字符串、RoutineCall、四个 UI path、
+  `StrMerge` 参数个数和 255 字符启动命令 guard、2022 基线命令白名单、OBJ ACK 探测、
+  禁止 `.cmd`、PowerShell、Python、安装目录 runtime 写入及 Phase 4 UI。
+
+适用的最终命令以本任务交付记录为准：
+
+```text
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+git diff --check
+```
+
+## 3. Gate P3 逐项状态
+
+| Gate P3 条目 | 当前状态 | 证据与缺口 |
+| --- | --- | --- |
+| 安装目录保持零写入 | 自动化满足，实机延期 | 安装树进程测试和 ZScript 静态测试通过；实机前后文件清单/哈希对比延期到开发结束。 |
+| sidecar 不存在、被杀、签名失败、端口占满时 ZBrush 稳定并给出可操作错误 | 部分满足，实机延期 | kill/restart、端口冲突、缺失文件分支和错误文案已有自动化证据；宿主故障注入和签名阻止启动交由后续测试人员执行。 |
+| Windows/macOS 下可执行文件启动、退出和重启 | Windows 开发构建满足，跨平台 Gate 未满足 | Windows ZBrush 2026.2.1.1 已由用户完成启动、退出和重启测试；当前重启后的 ZBrush 与 sidecar 进程也可见。macOS universal2、签名和宿主启动延期。 |
+| OBJ 导入失败不会 ACK 或消费资产 | 自动化满足，实机延期 | storage/control 黑盒和 ZScript ACK 静态 guard 通过；真实 `Tool:Import`、`Mesh3DGet` 和颜色贴图验证交由后续测试人员执行。 |
+
+## 4. Windows 2026.2.1.1 首轮实机记录
+
+环境为 ZBrush `2026.2.1.1`、Windows NT `10.0.26200.0` x64、Intel64 Family 6 Model 183。
+用户确认 `.zsc` 已加载，Rodin Bridge 面板和四个 Phase 3 按钮均可见。首轮点击时 Status
+显示 `Sidecar status unavailable`，网页未打开；此结果只关闭“面板可加载”，不算 sidecar
+宿主启动通过。
+
+诊断确认安装的 sidecar 可直接执行；同一二进制用显式 session root 执行 `status` 时能启动、
+选择 `61864`、生成状态投影并正常退出。ZScript 原启动命令约 266 字符，而官方 `StrMerge`
+结果上限为 255 字符，因此命令在 `ShellExecute` 前已截断。修复版在 2026.1+ 不再传第二条
+绝对路径，sidecar 从标准安装布局推导可写 root，并在 ZScript 侧对最终命令长度 fail closed。
+该 root 固定对应 `<Asset Directory>/PluginData/RodinBridge/`，与 Maxon 文档定义的
+`ZPLUGINDATA_RodinBridge/` 物理位置一致。
+修复版 `.zsc` 与 release sidecar 尚待重新部署并由用户复测，不能把上述独立 CLI 结果记为
+ZBrush 宿主启动通过。
+
+第一次短命令复测仍显示 `Sidecar status unavailable`。已核对安装 `.zsc` 和 release
+sidecar 哈希均与仓库产物一致；ZScript 调用后没有 sidecar 进程或输出目录。随后直接执行
+同一安装二进制和同构参数，得到 `status=ready`、`public_port=61864`、完整状态投影及正常
+shutdown，故 sidecar 本体已排除。第二次修正按 `ShellExecute` 的单命令语义移除 exe 首词
+外层引号，同时保留参数值引号。复测确认 sidecar 启动、网页打开并通过测试端口连接，
+实际状态投影持续写入 session `4396`；Status 仍 unavailable 的原因最终定位为 modern
+output token 被错误传入 `FileNameResolvePath`。第三次修正直接保留
+`ZPLUGINDATA_RodinBridge/` 前缀供 ZBrush 文件 API 展开，但复测仍无法读取投影。最终修正
+不再解析目录或把未解析 token 直接传给 `FileExists`，而是先以 token、session 和单字符
+文件名构造完整文件路径，再由 `FileNameResolvePath` 得到物理路径并移除该字符；Status、
+Diagnostics 和 Import 共用由此得到的 session root。每次 CLI 调用前重新解析一次，避免
+插件加载时状态目录尚未创建而固化错误路径。复测 session `4413` 中 sidecar 持续写出
+`status=ready`，但 ZScript 仍无法通过 token 路径看到文件。为兼容该实机行为，最终增加
+受标准安装布局约束的相对解析 fallback：只从只读 `RodinBridgeData/` 定位同一 Asset
+Directory 的 `PluginData/RodinBridge/`，不向安装目录写入。最终复测确认 Open Rodin 行为
+正常、网页通过测试端口连接，Status 能显示 `ready`。用户随后完成关闭 ZBrush、sidecar
+退出及重新启动恢复的生命周期测试；当前重启后的 ZBrush 和 sidecar 均在运行。
+
+当前仍未执行安装目录前后文件清单/哈希对比、真实 `Tool:Import`、颜色贴图应用、缺失或
+签名失败时的 ZBrush 稳定性测试。
+本轮运行自动化时，活动 ZBrush 进程占用 `61863`，因此无法同时预占 `61863-61872` 复跑
+全端口耗尽用例；该用例须在关闭 ZBrush 后重跑。
+
+## 5. 延期和无法执行的验证
+
+按 2026-08-25 用户决定，除已完成的 Windows 2026.2.1.1 启动/退出/重启生命周期外，
+其余 Gate P3 实机测试统一延期到当前开发结束，并交由其他测试人员执行。延期不改变 Gate
+状态，也不能作为支持声明的依据。用户同时明确批准这些 Deferred 项不阻塞 Phase 4
+开发，因此后续对话可以开始 Phase 4 实现；该开发准入例外不等于 Gate P3 通过。
+
+在延期证据补齐前，Phase 4 中依赖真实 OBJ 宿主导入、失败不消费、只读安装布局或 macOS
+签名启动的行为必须保持实验性或未验证。后续自动化结果不能替代对应平台和 ZBrush 版本的
+实机记录，也不能据此关闭 Gate P3、兼容矩阵或发布 Gate。
+
+当前环境不是 macOS，无法验证 `ShellExecute` 启动签名 universal2 sidecar、退出、重启、
+Gatekeeper 或 Rosetta/Apple Silicon 行为。开发二进制也不是 Phase 7 签名发布物，不能验证
+真实签名失败路径。
+
+Gate P3 只有在 Windows 和 macOS 的 ZBrush 中补齐上述可追溯记录后才能标记完全满足。
+
+## 6. 实机 Gate 关闭记录要求
+
+后续实机记录至少必须包含版本、OS/CPU、sidecar build ID、操作步骤、实际结果和日志/截图
+引用，并逐项执行：
+
+1. 从只读安装布局加载插件，确认实际 `ZBrushInfo` 输出路径与 sidecar session root 逐字一致，
+   启动、正常退出、再次启动均成功且安装树无变化。
+2. 分别模拟 sidecar 缺失、运行中被杀、OS 信任/签名阻止启动、`61863-61872` 全部占满，
+   确认 ZBrush 不崩溃且 Status/Diagnostics 给出可执行的恢复建议。
+3. 导入一份合法 OBJ，确认 Tool/SubTool/point 探测和颜色贴图行为；再导入损坏 OBJ，确认
+   未发送 ACK、`import.ready` 被移除以解除导入锁、资产仍为 available 且同一资产可重试。
+4. Windows 与 macOS 分别完成以上记录；macOS 必须使用目标签名 universal2 sidecar，
+   分别记录 Intel 或 Apple Silicon 的实际执行架构，不能用交叉编译代替运行证据。
+
+未填写的记录不是通过证据；本节清单本身不改变 Gate 状态。
+
+## 7. 变更边界
+
+- 未改变公开 WebSocket 字段、成功响应、事件集合或时序。
+- `docs/PROTOCOL.md` 仅补齐 Phase 3 使用的 modern session root 推导、legacy `--root`、
+  `open` 和 `status` 私有 CLI 契约。
+- 未改变架构、支持矩阵、依赖方向、安装结构或用户数据迁移语义。
+- 未新增生产依赖，SQLite schema 仍为版本 3。
+- 未实现 Phase 4 的输入配置、Generate、Retry、Cancel、Clear、condition export 或完整业务 UI。
+- 本次只记录 Phase 4 开发准入例外，不改变 Gate P3 条目、协议语义或发布验收标准。

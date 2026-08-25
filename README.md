@@ -2,10 +2,14 @@
 
 本仓库用于实现 Rodin 网页端与 ZBrush 之间的资产桥接插件。
 
-当前阶段已完成兼容协议冻结和纯 domain/storage 核心；Gate P0 证据及 Gate P1 当前证据分别记录在
-[`PHASE0_EVIDENCE.md`](docs/PHASE0_EVIDENCE.md) 和
-[`PHASE1_EVIDENCE.md`](docs/PHASE1_EVIDENCE.md)。Gate P1 仍受 Windows durable rename 阻塞，
-Phase 2 sidecar 服务尚未开始。后续实现必须
+当前仓库已实现 Phase 2 sidecar 服务和 Phase 3 最小 ZScript 适配器。Phase 3 的代码与
+自动化验证已完成；剩余 Windows/macOS ZBrush 实机验证经用户批准延期且不阻塞 Phase 4
+开发，但 Gate P3 仍未完全满足，不能据此声明正式平台支持或通过发布 Gate。
+Gate P0、Gate P1 和 Phase 3 当前证据分别记录在
+[`PHASE0_EVIDENCE.md`](docs/PHASE0_EVIDENCE.md)、
+[`PHASE1_EVIDENCE.md`](docs/PHASE1_EVIDENCE.md) 和
+[`PHASE3_EVIDENCE.md`](docs/PHASE3_EVIDENCE.md)。Phase 4 已获开发准入，但尚未在本任务中
+开始实现。后续实现必须
 遵守根目录 `AGENTS.md` 和以下文档：
 
 - [总体架构](docs/ARCHITECTURE.md)

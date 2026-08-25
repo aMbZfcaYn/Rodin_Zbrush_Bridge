@@ -363,14 +363,38 @@ SimReady 是 Omniverse 专属扩展，不是 Blender/C4D/ZBrush 通用契约，�
 命令行形式：
 
 ```text
+2026.1+:
 rodin-bridge --host-version <version> --session <ZBrushInfo-7> <command>
+
+2026.0.1 and earlier:
+rodin-bridge --root <absolute-session-root> --host-version <version> <command>
 ```
+
+2026.1+ 的 sidecar 必须根据 host version 选择此分支，校验自身位于标准
+`<Asset Directory>/ZStartup/ZPlugs64/RodinBridgeData/bin/` 布局，再以 Asset Directory
+和经过单路径组件校验的 `ZBrushInfo-7` 推导
+`<Asset Directory>/PluginData/RodinBridge/sessions/<session>/`。该物理路径必须与
+`ZPLUGINDATA_RodinBridge/sessions/<session>/` 逐字对应。这样可以避免 ZScript
+`StrMerge` 的 255 字符上限截断包含两条绝对路径的命令。
+
+ZScript 应优先对包含文件名的完整 `ZPLUGINDATA_RodinBridge/...` 路径执行
+`FileNameResolvePath`。若当前 2026.1+ 宿主仍无法以该路径看到 sidecar 已发布的
+`bridge.txt`，允许从已验证的标准只读安装位置
+`<Asset Directory>/ZStartup/ZPlugs64/RodinBridgeData/` 通过相对路径解析同一
+`<Asset Directory>/PluginData/RodinBridge/`。该兼容分支只能用于得到相同的官方可写
+目录，不得回退到安装目录写入，也不得接受非标准安装布局。
+
+旧版的 `--root` 必须是由版本保护分支解析出的官方可写目录下的本次 session 根目录，
+不得指向插件安装目录或 `RodinBridgeData/`。CLI 可以从该 root 的最后一个路径组件取得
+只用于去敏诊断的 session 标识。
 
 首版命令集合：
 
 | command | 作用 |
 | --- | --- |
 | `ensure` | 启动或复用本会话 daemon |
+| `open` | 唤醒已连接网页，未连接时使用系统默认 URL handler 打开 Rodin |
+| `status` | 刷新只读状态投影，不直接更改任务或队列状态 |
 | `sync-config` | 快照面板配置，更新 `fetch_material_config` |
 | `preview` | 生成跨平台图片预览 |
 | `submit` | 快照输入并创建任务，必要时打开/唤醒网页 |
