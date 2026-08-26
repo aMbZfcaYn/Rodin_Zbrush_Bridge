@@ -319,10 +319,16 @@ async fn origin_is_fail_closed_and_browser_compatibility_is_connection_scoped() 
     assert!(error.to_string().contains("403"));
 
     let mut firefox = connect(&descriptor, ORIGIN).await;
+    let mut safari = connect(&descriptor, ORIGIN).await;
     let mut chrome = connect(&descriptor, ORIGIN).await;
     exchange(
         &mut firefox,
         json!({"type":"send_model","data":{"browser":"Firefox"}}),
+    )
+    .await;
+    exchange(
+        &mut safari,
+        json!({"type":"send_model","data":{"browser":"Safari"}}),
     )
     .await;
     exchange(
@@ -358,8 +364,292 @@ async fn origin_is_fail_closed_and_browser_compatibility_is_connection_scoped() 
     let firefox_task = exchange(&mut firefox, json!({"type":"fetch_task"})).await;
     assert_eq!(firefox_task["task"]["config"]["type"], "OneClick");
     tokio::time::sleep(Duration::from_millis(100)).await;
+    let safari_task = exchange(&mut safari, json!({"type":"fetch_task"})).await;
+    assert_eq!(safari_task["task"]["config"]["type"], "OneClick");
+    tokio::time::sleep(Duration::from_millis(100)).await;
     let chrome_task = exchange(&mut chrome, json!({"type":"fetch_task"})).await;
     assert_eq!(chrome_task["task"]["config"]["type"], "Manual");
+    stop(&descriptor, daemon).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phase_five_host_input_matrix_roundtrips_without_losing_unicode() {
+    let root = TestRoot::new("phase-five-host-matrix");
+    let (descriptor, daemon) = start(&root.0).await;
+    let request_root = root.0.join("host/request");
+    let unicode_root = root
+        .0
+        .join("input-\u{4e2d}\u{6587}-\u{65e5}\u{672c}\u{8a9e}-cafe\u{301}");
+    fs::create_dir_all(&unicode_root).expect("create Unicode input directory");
+    let first_image = unicode_root.join("\u{6b63}\u{9762}.png");
+    let second_image = unicode_root.join("\u{5074}\u{9762}.png");
+    image::RgbImage::from_pixel(4, 3, image::Rgb([180, 90, 30]))
+        .save(&first_image)
+        .expect("write first image");
+    image::RgbImage::from_pixel(3, 4, image::Rgb([30, 90, 180]))
+        .save(&second_image)
+        .expect("write second image");
+    fs::write(request_root.join("condition.obj"), b"v 0 0 0\n").expect("write condition OBJ");
+
+    let unicode_prompt = "\u{9752}\u{9285}\u{306e}\u{4eee}\u{9762} facade \u{e9}tendue";
+    let cases = [
+        ("single-image", "image", false, 1_usize),
+        ("multi-image", "image", false, 2),
+        ("unicode-text", "image", true, 0),
+        ("bbox-condition", "bbox", false, 1),
+        ("voxel-condition", "voxel", false, 1),
+        ("point-cloud-condition", "pointCloud", false, 1),
+    ];
+
+    for (index, (name, condition_type, text_to, expected_images)) in cases.into_iter().enumerate() {
+        fs::write(
+            request_root.join("panel.ini"),
+            format!(
+                "generation_type=Manual\nversion=two\nmaterial=Shaded\nresolution=2K\n\
+                 text_to={}\nbypass=1\ncondition_type={condition_type}\nmodel=obj\n",
+                u8::from(text_to)
+            ),
+        )
+        .expect("write panel staging");
+        fs::write(request_root.join("prompt.bin"), unicode_prompt.as_bytes())
+            .expect("write Unicode prompt");
+        let images = if expected_images == 2 {
+            format!(
+                "{}\n{}\n",
+                first_image.to_string_lossy(),
+                second_image.to_string_lossy()
+            )
+        } else {
+            format!("{}\n", first_image.to_string_lossy())
+        };
+        fs::write(request_root.join("images.txt"), images).expect("write image staging");
+
+        let sid = format!("phase5-{index}-{name}");
+        let prepared = prepare_host_task(&root.0, sid.clone()).expect("prepare host task");
+        assert_eq!(prepared.task["type"], condition_type);
+        assert_eq!(prepared.task["config"]["model"], "obj");
+        assert_eq!(
+            prepared.task["image"]
+                .as_array()
+                .expect("task image array")
+                .len(),
+            expected_images
+        );
+        if text_to {
+            assert_eq!(prepared.task["prompt"], unicode_prompt);
+            assert_eq!(prepared.task["config"]["text"], unicode_prompt);
+        } else {
+            assert_eq!(prepared.task["prompt"], "");
+        }
+        if condition_type == "image" {
+            assert_eq!(prepared.task["condition"], json!({}));
+        } else {
+            assert_eq!(prepared.task["condition"]["format"], "obj");
+        }
+
+        let snapshot = write_task_snapshot(&root.0, &prepared).expect("write task snapshot");
+        let submitted = send_control(
+            &descriptor,
+            &json!({"command":"submit_snapshot","sid":sid,"snapshot":snapshot}),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("submit staged task");
+        assert_eq!(submitted["ok"], true);
+
+        let mut browser = connect(&descriptor, ORIGIN).await;
+        let leased = exchange(&mut browser, json!({"type":"fetch_task"})).await;
+        assert_eq!(leased["sid"], sid);
+        assert_eq!(leased["task"], prepared.task);
+        assert_eq!(
+            exchange(
+                &mut browser,
+                model_request(Some(&sid), &format!("{name}.obj"))
+            )
+            .await["data"],
+            "OK"
+        );
+        browser.close(None).await.expect("close browser");
+
+        let begin = send_control(
+            &descriptor,
+            &json!({"command":"begin_import"}),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("begin generated import");
+        assert_eq!(begin["ok"], true);
+        assert_eq!(begin["source"], "generated");
+        assert_eq!(begin["owner"], sid);
+        assert_eq!(
+            send_control(
+                &descriptor,
+                &json!({"command":"ack_import"}),
+                Duration::from_secs(2),
+            )
+            .await
+            .expect("ack generated import")["ok"],
+            true
+        );
+    }
+
+    stop(&descriptor, daemon).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phase_five_pbr_sid_and_direct_fifo_survive_restart_without_overwrite() {
+    let root = TestRoot::new("phase-five-persistence");
+    let (descriptor, daemon) = start(&root.0).await;
+    let sid = "phase5-pbr-task";
+    let submitted = send_control(
+        &descriptor,
+        &json!({"command":"submit_task","sid":sid,"task":task(sid,"Manual")}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("submit PBR task");
+    assert_eq!(submitted["ok"], true);
+
+    let pbr_files = json!({
+        "pbr":[
+            {"filename":"pbr.obj","format":"obj","length":0,
+             "content":"data:model/obj;base64,diAwIDAgMAo="},
+            {"filename":"pbr.mtl","format":"mtl","length":0,
+             "content":"data:model/mtl;base64,bmV3bXRsIG0K"},
+            {"filename":"basecolor.png","format":"png","length":0,
+             "content":"data:image/png;base64,QUxCRURP"},
+            {"filename":"normal.png","format":"png","length":0,
+             "content":"data:image/png;base64,Tk9STUFM"},
+            {"filename":"roughness.png","format":"png","length":0,
+             "content":"data:image/png;base64,Uk9VR0g="},
+            {"filename":"metallic.png","format":"png","length":0,
+             "content":"data:image/png;base64,TUVUQUw="}
+        ],
+        "shaded":[]
+    });
+    let pbr_request = json!({
+        "type":"send_model",
+        "data":{"sid":sid,"files":pbr_files,"location":[0,0,0]}
+    });
+    let direct = |name: &str, content: &str| {
+        json!({
+            "type":"send_model",
+            "data":{"files":[{
+                "filename":name,"format":"obj","length":0,
+                "content":format!("data:model/obj;base64,{content}")
+            }],"location":[0,0,0]}
+        })
+    };
+
+    let mut browser = connect(&descriptor, ORIGIN).await;
+    let material = exchange(&mut browser, json!({"type":"fetch_material_config"})).await;
+    assert_eq!(material["config"]["model"], "obj");
+    assert!(material.to_string().find("usdz").is_none());
+    assert_eq!(
+        exchange(&mut browser, json!({"type":"fetch_task"})).await["sid"],
+        sid
+    );
+    assert_eq!(
+        exchange(&mut browser, pbr_request.clone()).await["data"],
+        "OK"
+    );
+    assert_eq!(
+        exchange(&mut browser, direct("direct-a.obj", "QQo=")).await["data"],
+        "OK"
+    );
+    assert_eq!(
+        exchange(&mut browser, direct("direct-b.obj", "Qgo=")).await["data"],
+        "OK"
+    );
+    browser.close(None).await.expect("close first browser");
+    stop(&descriptor, daemon).await;
+
+    let (descriptor, daemon) = start(&root.0).await;
+    let mut reconnected = connect(&descriptor, ORIGIN).await;
+    assert_eq!(
+        exchange(&mut reconnected, pbr_request.clone()).await,
+        json!({"type":"send_model_return","sid":sid,"data":"OK"})
+    );
+    let mut changed = pbr_request.clone();
+    changed["data"]["files"]["pbr"][5]["content"] =
+        Value::String("data:image/png;base64,Q0hBTkdFRA==".to_owned());
+    assert_eq!(exchange(&mut reconnected, changed).await["data"], "Fail");
+    let mut unknown = pbr_request.clone();
+    unknown["data"]["sid"] = Value::String("phase5-unknown".to_owned());
+    assert_eq!(exchange(&mut reconnected, unknown).await["data"], "Fail");
+    assert_eq!(
+        exchange(&mut reconnected, direct("direct-c.obj", "Qwo=")).await["data"],
+        "OK"
+    );
+    reconnected
+        .close(None)
+        .await
+        .expect("close reconnected browser");
+
+    for expected in [b"A\n".as_slice(), b"B\n".as_slice(), b"C\n".as_slice()] {
+        let begin = send_control(
+            &descriptor,
+            &json!({"command":"begin_import"}),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("begin inbox import");
+        assert_eq!(begin["source"], "inbox");
+        assert_eq!(
+            fs::read(root.0.join("assets/import-current/RodinResult.obj"))
+                .expect("read stable inbox model"),
+            expected
+        );
+        assert_eq!(
+            send_control(
+                &descriptor,
+                &json!({"command":"ack_import"}),
+                Duration::from_secs(2),
+            )
+            .await
+            .expect("ack inbox import")["ok"],
+            true
+        );
+    }
+
+    let generated = send_control(
+        &descriptor,
+        &json!({"command":"begin_import"}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("begin generated PBR import");
+    assert_eq!(generated["source"], "generated");
+    assert_eq!(generated["owner"], sid);
+    let import_root = root.0.join("assets/import-current");
+    for filename in [
+        "RodinResult.obj",
+        "RodinResult.mtl",
+        "basecolor.png",
+        "normal.png",
+        "roughness.png",
+        "metallic.png",
+    ] {
+        assert!(import_root.join(filename).is_file(), "missing {filename}");
+    }
+    assert_eq!(
+        send_control(
+            &descriptor,
+            &json!({"command":"ack_import"}),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("ack generated PBR import")["ok"],
+        true
+    );
+    let status = send_control(
+        &descriptor,
+        &json!({"command":"status"}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("final status");
+    assert_eq!(status["importable"], false);
     stop(&descriptor, daemon).await;
 }
 

@@ -184,6 +184,12 @@ Gate P4：
 
 ### Phase 5：端到端网页联调
 
+当前状态：**Phase 5 跨层自动化验收已完成；真实网页与 ZBrush 实机 Gate P5 尚未完全满足。**
+host staging、公开 WebSocket、持久化、PBR、SID 幂等/拒绝、网页直送 FIFO、重启恢复和
+三类浏览器连接隔离已有自动化证据；真实 Rodin 生成/直送、OBJ condition 消费、ZBrush
+阶段退出、精确时点进程 kill 和真实多浏览器并发仍待外部环境验证。逐项证据见
+[PHASE5_EVIDENCE.md](PHASE5_EVIDENCE.md)。本阶段没有进入 Phase 6。
+
 场景：
 
 1. 单图生成 OBJ + Shaded。
