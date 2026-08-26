@@ -181,7 +181,9 @@ ZScript 只能负责以下行为：
 - 把简单的 host staging 文件写到官方可写目录。
 - 启动 sidecar CLI 命令。
 - 读取 sidecar 生成的短文本状态和稳定导入路径。
-- 在用户点击时同步执行 `Tool:Import`、`Texture:Import`、`Texture:Flp V` 和贴图启用。
+- 在用户点击时，若当前存在有效 PolyMesh3D 则保留当前 Tool 并追加独立的 `PolyMesh3D`
+  SubTool；否则创建/选择新的 PolyMesh3D Tool，再同步执行 `Tool:Import`、`Texture:Import`、
+  `Texture:Flp V` 和贴图启用。导入失败时不得覆盖原 SubTool。
 - 在导入探测通过后向 sidecar 发出 ACK；探测不确定时不得自动消费队列。
 
 ZScript 禁止：
@@ -322,11 +324,15 @@ RodinBridge/
 - `fetch_material_config` 每次都必须显式返回 `config.model = obj`，禁止触发网页的 `usdz` fallback。
 - FBX 和 STL 属于经过实机能力探测后的可选格式；未验证版本不得在 UI 中承诺。
 - 条件模型由 ZBrush 统一导出为 OBJ，并在导出前验证当前 Tool/SubTool 可导出。网页文档把已确认条件载荷描述为 GLB；P0 必须确认网页可直接消费 OBJ，否则 sidecar 负责转换成 GLB 后再创建任务。
+- 生成 OBJ 在当前存在有效 PolyMesh3D 时以独立 SubTool 追加到当前 Tool，避免
+  `Tool:Import` 替换用户正在雕刻的 SubTool；没有有效 Tool 时创建独立 PolyMesh3D Tool。
+  该宿主行为需要在各目标 ZBrush 版本实机回归确认。
 - 结果目录必须保留 OBJ 的 `.mtl` 和所有关联纹理。
 - sidecar 必须识别常见颜色贴图命名，并以包含数据库 asset ID 的唯一稳定名称发布颜色贴图；
   固定 `texture.txt` 指针只允许引用同一稳定导入目录内的该文件。
 - ZScript 只自动应用一个颜色贴图，并执行 V flip。normal、roughness、metallic 等文件保留供用户后续使用。
-- 任何导入 ACK 必须发生在导入命令和最低限度的 Tool 状态探测之后。无法确认时保持资产可重试。
+- 任何导入 ACK 必须发生在导入命令、最低限度的 Tool 状态探测和当前 SubTool 实际贴图标题
+  校验之后；无法确认时保持资产可重试，禁止沿用上一资产的 Texture Map。
 
 ## 9. 安全和资源边界
 

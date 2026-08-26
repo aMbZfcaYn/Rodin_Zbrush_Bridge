@@ -3,7 +3,8 @@ use std::io::{self, BufReader, BufWriter, Write};
 use std::path::Path;
 
 use image::codecs::png::PngEncoder;
-use image::{ExtendedColorType, ImageEncoder, ImageReader, Limits};
+use image::imageops;
+use image::{ExtendedColorType, ImageBuffer, ImageEncoder, ImageReader, Limits, Rgba};
 
 const MAX_SOURCE_DIMENSION: u32 = 16_384;
 const MAX_ALLOCATION: u64 = 256 * 1024 * 1024;
@@ -37,7 +38,11 @@ pub fn generate_preview(input: &Path, output: &Path) -> Result<(), PreviewError>
     limits.max_alloc = Some(MAX_ALLOCATION);
     reader.limits(limits);
     let image = reader.decode()?;
-    let preview = image.thumbnail(PREVIEW_EDGE, PREVIEW_EDGE).to_rgba8();
+    let thumbnail = image.thumbnail(PREVIEW_EDGE, PREVIEW_EDGE).to_rgba8();
+    let mut preview = ImageBuffer::from_pixel(PREVIEW_EDGE, PREVIEW_EDGE, Rgba([32, 32, 32, 255]));
+    let offset_x = i64::from((PREVIEW_EDGE - thumbnail.width()) / 2);
+    let offset_y = i64::from((PREVIEW_EDGE - thumbnail.height()) / 2);
+    imageops::overlay(&mut preview, &thumbnail, offset_x, offset_y);
 
     let parent = output.parent().ok_or(PreviewError::InvalidOutput)?;
     fs::create_dir_all(parent)?;
@@ -63,7 +68,7 @@ pub fn generate_preview(input: &Path, output: &Path) -> Result<(), PreviewError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::{ImageBuffer, Rgb};
+    use image::{GenericImageView, ImageBuffer, Rgb};
 
     #[test]
     fn preview_is_bounded_and_invalid_images_fail() {
@@ -81,7 +86,9 @@ mod tests {
             .expect("save input");
         generate_preview(&input, &output).expect("generate preview");
         let preview = image::open(&output).expect("open preview");
-        assert_eq!((preview.width(), preview.height()), (512, 128));
+        assert_eq!((preview.width(), preview.height()), (512, 512));
+        assert_eq!(preview.get_pixel(0, 0), Rgba([32, 32, 32, 255]));
+        assert_eq!(preview.get_pixel(256, 256), Rgba([1, 2, 3, 255]));
 
         let invalid = root.join("invalid.png");
         fs::write(&invalid, b"not an image").expect("write invalid image");

@@ -198,6 +198,7 @@ fn phase_four_uses_only_the_legacy_command_baseline_and_writable_session_staging
         "FileNameResolvePath",
         "FileNameSetNext",
         "Exit",
+        "GetPolyMesh3DArea",
         "IClick",
         "IButton",
         "IDisable",
@@ -236,6 +237,8 @@ fn phase_four_uses_only_the_legacy_command_baseline_and_writable_session_staging
         "StrLength",
         "StrMerge",
         "SubToolGetID",
+        "SubToolSelect",
+        "ToolGetSubToolsCount",
         "ToolGetActiveIndex",
         "VarDef",
         "VarSet",
@@ -324,6 +327,14 @@ fn phase_four_uses_only_the_legacy_command_baseline_and_writable_session_staging
     assert!(source.contains("[RoutineCall,RBRunBridge,\"cancel\"]"));
     assert!(source.contains("[RoutineCall,RBRunBridge,\"clear\"]"));
     assert!(source.contains("rbImageCount>=8"));
+    let image_writer_start = source.find("[RoutineDef,RBWriteImages,").unwrap();
+    let image_writer_end = matching_bracket(&source, image_writer_start).unwrap();
+    let image_writer = &source[image_writer_start..=image_writer_end];
+    assert!(image_writer.contains("[If,[FileExists,listPath],[FileDelete,listPath]]"));
+    let preview_start = source.find("[RoutineDef,RBPreparePreview,").unwrap();
+    let preview_end = matching_bracket(&source, preview_start).unwrap();
+    let preview = &source[preview_start..=preview_end];
+    assert!(preview.contains("[If,[FileExists,previewPath],[FileDelete,previewPath]]"));
     assert!(source.contains("model=obj"));
     assert!(!source.contains("model=fbx"));
 
@@ -355,9 +366,13 @@ fn repeated_imports_bind_an_asset_unique_texture_and_verify_it_is_enabled() {
         .unwrap();
 
     assert!(import < latest && latest < select_palette && select_palette < bind_subtool);
+    assert!(routine.contains("[VarSet,textureBeforeMax,[IGetMax,\"Texture:Item Info\"]]"));
+    assert!(routine.contains("(textureMax>0)&&(textureMax>textureBeforeMax)"));
     assert!(routine.contains("[IGetTitle,\"Texture:Item Info\"]"));
+    assert!(routine.contains("[VarSet,boundTexture,[IGetTitle,\"Tool:Texture Map:TextureMap\"]]"));
+    assert!(routine.contains("[StrLength,#boundTexture]==[StrLength,#textureName]"));
     assert!(routine.contains("[VarSet,textureApplied,1]"));
-    assert!(!routine.contains("[ISet,\"Tool:Texture Map:TextureMap\""));
+    assert!(routine.contains("[IGet,\"Tool:Texture Map:Texture On\"]!=0"));
 
     let prepared_start = source.find("[RoutineDef,RBApplyPreparedTexture,").unwrap();
     let prepared_end = matching_bracket(&source, prepared_start).unwrap();
@@ -503,15 +518,23 @@ fn obj_ack_is_guarded_by_a_conservative_mesh_probe() {
         .map(|offset| import_start + offset)
         .unwrap();
     let routine = &source[import_start..import_end];
+    assert!(routine.contains("[VarSet,beforeArea,[GetPolyMesh3DArea]]"));
+    assert!(routine.contains("[If,beforeArea>0,"));
+    assert!(routine.contains("[VarSet,beforeToolItem,[IGet,\"Tool:Item Info\"]]"));
     assert!(routine.contains("[IPress,\"Tool:PolyMesh3D\"]"));
+    assert!(routine.contains("[IPress,\"Tool:SubTool:Append\"]"));
+    assert!(routine.contains("[IPress,[StrMerge,\"PopUp:\",#polyMeshName]]"));
+    assert!(routine.contains("[SubToolSelect,subToolCount-1]"));
     assert!(routine.contains("[IPress,\"Tool:Import\"]"));
-    assert!(routine.contains("[Mesh3DGet,0,,,beforePoints]"));
     assert!(routine.contains("[Mesh3DGet,0,,,afterPoints]"));
     assert!(!routine.contains("[VarSet,beforePoints,[Mesh3DGet,0]]"));
-    assert!(!routine.contains("[VarSet,afterPoints,[Mesh3DGet,0]]"));
+    assert!(!routine.contains("beforePoints"));
     assert!(routine.contains("afterPoints>0"));
-    assert!(routine.contains("afterTool!=beforeTool"));
+    assert!(routine.contains("afterTool==beforeTool"));
     assert!(routine.contains("afterSubTool!=beforeSubTool"));
+    let import_command = routine.find("[IPress,\"Tool:Import\"]").unwrap();
+    let first_mesh_probe = routine.find("[Mesh3DGet,0,,,afterPoints]").unwrap();
+    assert!(import_command < first_mesh_probe);
     assert!(routine.contains("[RoutineCall,RBApplyPreparedTexture,importRoot,#textureApplied]"));
     assert!(routine.contains("[If,#textureApplied,[VarSet,rbImportSucceeded,1]]"));
     let ack = source
@@ -526,11 +549,11 @@ fn obj_ack_is_guarded_by_a_conservative_mesh_probe() {
         .find("[If,rbAckPending==0,")
         .map(|offset| pending + offset)
         .unwrap();
-    assert!(source[pending..pending_end].contains("[RoutineCall,RBRunBridge,\"ack-import\"]"));
+    assert!(!source[pending..pending_end].contains("[RoutineCall,RBRunBridge,\"ack-import\"]"));
     assert_eq!(
         source
             .matches("[RoutineCall,RBRunBridge,\"ack-import\"]")
             .count(),
-        2
+        1
     );
 }

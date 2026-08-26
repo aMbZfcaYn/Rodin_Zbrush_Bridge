@@ -12,6 +12,7 @@
 [VarDef,rbAckPending,0]
 [VarDef,rbInitializing,1]
 [VarDef,rbSessionReady,0]
+[VarDef,rbEnsureRequested,0]
 [VarDef,RBStatusMem,0]
 [VarDef,RBPanelMem,0]
 [VarDef,RBPromptMem,0]
@@ -131,9 +132,13 @@
     [VarSet,readyMarker,[StrMerge,rbSessionRoot,"host/status/bridge.txt"]]
     [If,[FileExists,readyMarker],
         [VarSet,rbSessionReady,1]
+        [VarSet,rbEnsureRequested,0]
     ,
         [VarSet,rbSessionReady,0]
-        [RoutineCall,RBRunBridge,"ensure"]
+        [If,rbEnsureRequested==0,
+            [VarSet,rbEnsureRequested,1]
+            [RoutineCall,RBRunBridge,"ensure"]
+        ]
     ]
 ]
 
@@ -211,6 +216,7 @@
 
 [RoutineDef,RBWriteImages,
     [VarSet,listPath,[StrMerge,rbSessionRoot,"host/request/images.txt"]]
+    [If,[FileExists,listPath],[FileDelete,listPath]]
     [If,[MemGetSize,RBImageListMem],[MemDelete,RBImageListMem]]
     [MemCreate,RBImageListMem,32768,0]
     [VarSet,imageOffset,0]
@@ -273,6 +279,7 @@
         [If,#rbSessionReady,
             [VarSet,previewPath,[StrMerge,rbSessionRoot,"host/request/preview.txt"]]
             [VarSet,previewOutput,[StrMerge,rbSessionRoot,"host/status/preview.png"]]
+            [If,[FileExists,previewPath],[FileDelete,previewPath]]
             [If,[FileExists,previewOutput],[FileDelete,previewOutput]]
             [If,[MemGetSize,RBPreviewMem],[MemDelete,RBPreviewMem]]
             [MemCreate,RBPreviewMem,4096,0]
@@ -629,6 +636,7 @@
 [RoutineDef,RBOpenRodin,[RoutineCall,RBRunBridge,"open"][If,rbLaunchAvailable,[NoteBar,"Opening Rodin in the default browser."]]]
 
 [RoutineDef,RBShowStatus,
+    [VarSet,rbEnsureRequested,0]
     [RoutineCall,RBRunBridge,"status"]
     [If,rbLaunchAvailable,
         [VarSet,statusRoot,[StrMerge,rbSessionRoot,"host/status/"]]
@@ -641,25 +649,34 @@
 [RoutineDef,RBApplyTexture,
     [VarSet,textureApplied,0]
     [If,[FileExists,texturePath],
+        [VarSet,textureBeforeMax,[IGetMax,"Texture:Item Info"]]
         [FileNameSetNext,texturePath]
         [IPress,"Texture:Import"]
         [IUpdate,1,1]
         [VarSet,textureMax,[IGetMax,"Texture:Item Info"]]
-        [If,textureMax>0,
+        [If,(textureMax>0)&&(textureMax>textureBeforeMax),
             [ISet,"Texture:Item Info",textureMax]
-            [IPress,"Texture:Flp V"]
             [VarSet,textureName,[IGetTitle,"Texture:Item Info"]]
             [VarSet,textureLength,[StrLength,#textureName]]
             [If,#textureLength>2,
                 [VarSet,textureLastChar,[StrExtract,#textureName,#textureLength-1,#textureLength-1]]
                 [If,[StrFind,".",#textureLastChar]==0,[VarSet,textureName,[StrExtract,#textureName,0,#textureLength-2]]]
+                [IPress,"Texture:Flp V"]
                 [IPress,"Tool:Texture Map:TextureMap"]
                 [IClick,[StrMerge,"PopUp:",#textureName]]
+                [IUpdate,1,1]
+                [VarSet,boundTexture,[IGetTitle,"Tool:Texture Map:TextureMap"]]
+                [VarSet,boundLength,[StrLength,#boundTexture]]
+                [If,boundLength>2,
+                    [VarSet,boundLastChar,[StrExtract,#boundTexture,boundLength-1,boundLength-1]]
+                    [If,[StrFind,".",#boundLastChar]==0,[VarSet,boundTexture,[StrExtract,#boundTexture,0,boundLength-2]]]
+                ]
+                [If,([StrLength,#boundTexture]==[StrLength,#textureName])&&([StrFind,#textureName,#boundTexture]==0),
+                    [If,[IGet,"Tool:Texture Map:Texture On"]==0,[IPress,"Tool:Texture Map:Texture On"]]
+                    [IUpdate,1,1]
+                    [If,[IGet,"Tool:Texture Map:Texture On"]!=0,[VarSet,textureApplied,1]]
+                ]
             ]
-            [IUpdate,1,1]
-            [If,[IGet,"Tool:Texture Map:Texture On"]==0,[IPress,"Tool:Texture Map:Texture On"]]
-            [IUpdate,1,1]
-            [If,[IGet,"Tool:Texture Map:Texture On"]!=0,[VarSet,textureApplied,1]]
         ]
     ]
 ,texturePath,textureApplied]
@@ -695,23 +712,48 @@
     [VarSet,rbImportSucceeded,0]
     [VarSet,modelPath,[StrMerge,importRoot,"RodinResult.obj"]]
     [If,[FileExists,modelPath],
-        [IPress,"Tool:PolyMesh3D"]
-        [IUpdate,1,1]
         [VarSet,beforeTool,[ToolGetActiveIndex]]
-        [VarSet,beforeSubTool,[SubToolGetID]]
-        [VarSet,beforePoints,0]
-        [Mesh3DGet,0,,,beforePoints]
-        [FileNameSetNext,modelPath]
-        [IPress,"Tool:Import"]
-        [IUpdate,1,1]
-        [VarSet,afterTool,[ToolGetActiveIndex]]
-        [VarSet,afterSubTool,[SubToolGetID]]
-        [VarSet,afterPoints,0]
-        [Mesh3DGet,0,,,afterPoints]
-        [If,(afterPoints>0)&&((afterTool!=beforeTool)||(afterSubTool!=beforeSubTool)||(afterPoints!=beforePoints)),
-            [VarSet,textureApplied,0]
-            [RoutineCall,RBApplyPreparedTexture,importRoot,#textureApplied]
-            [If,#textureApplied,[VarSet,rbImportSucceeded,1]]
+        [VarSet,beforeArea,[GetPolyMesh3DArea]]
+        [If,beforeArea>0,
+            [VarSet,beforeToolItem,[IGet,"Tool:Item Info"]]
+            [VarSet,beforeSubTool,[SubToolGetID]]
+            [IPress,"Tool:PolyMesh3D"]
+            [IUpdate,1,1]
+            [VarSet,polyMeshName,[IGetTitle,"Tool:Current Tool"]]
+            [ISet,"Tool:Item Info",beforeToolItem]
+            [IPress,"Tool:SubTool:Append"]
+            [IPress,[StrMerge,"PopUp:",#polyMeshName]]
+            [IUpdate,1,1]
+            [VarSet,subToolCount,[ToolGetSubToolsCount]]
+            [If,subToolCount>0,[SubToolSelect,subToolCount-1]]
+            [VarSet,appendSubTool,[SubToolGetID]]
+            [If,appendSubTool!=beforeSubTool,
+                [FileNameSetNext,modelPath]
+                [IPress,"Tool:Import"]
+                [IUpdate,1,1]
+                [VarSet,afterTool,[ToolGetActiveIndex]]
+                [VarSet,afterSubTool,[SubToolGetID]]
+                [VarSet,afterPoints,0]
+                [Mesh3DGet,0,,,afterPoints]
+                [If,(afterPoints>0)&&(afterTool==beforeTool)&&(afterSubTool!=beforeSubTool),
+                    [VarSet,textureApplied,0]
+                    [RoutineCall,RBApplyPreparedTexture,importRoot,#textureApplied]
+                    [If,#textureApplied,[VarSet,rbImportSucceeded,1]]
+                ]
+            ]
+        ,
+            [IPress,"Tool:PolyMesh3D"]
+            [IUpdate,1,1]
+            [FileNameSetNext,modelPath]
+            [IPress,"Tool:Import"]
+            [IUpdate,1,1]
+            [VarSet,afterPoints,0]
+            [Mesh3DGet,0,,,afterPoints]
+            [If,afterPoints>0,
+                [VarSet,textureApplied,0]
+                [RoutineCall,RBApplyPreparedTexture,importRoot,#textureApplied]
+                [If,#textureApplied,[VarSet,rbImportSucceeded,1]]
+            ]
         ]
     ]
 ,importRoot]
@@ -720,7 +762,13 @@
     [VarSet,statusRoot,[StrMerge,rbSessionRoot,"host/status/"]]
     [VarSet,importReady,[StrMerge,statusRoot,"import.ready"]]
     [VarSet,importRoot,[StrMerge,rbSessionRoot,"assets/import-current/"]]
-    [If,rbAckPending,[If,[FileExists,importReady],[RoutineCall,RBRunBridge,"ack-import"],[VarSet,rbAckPending,0]]]
+    [If,rbAckPending,
+        [If,[FileExists,importReady],
+            [NoteBar,"The previous import is still being finalized."]
+        ,
+            [VarSet,rbAckPending,0]
+        ]
+    ]
     [If,rbAckPending==0,
         [RoutineCall,RBRunBridge,"begin-import"]
         [If,rbLaunchAvailable,
@@ -810,6 +858,7 @@
 [IButton,"ZPlugin:Rodin Bridge:Diagnostics","Show a redacted diagnostic summary",[RoutineCall,RBShowDiagnostics],,.5]
 
 [RoutineCall,RBResolvePaths]
+[VarSet,rbEnsureRequested,1]
 [RoutineCall,RBRunBridge,"ensure"]
 [IDisable,"ZPlugin:Rodin Bridge:Replace"]
 [IDisable,"ZPlugin:Rodin Bridge:Remove"]
