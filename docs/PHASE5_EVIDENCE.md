@@ -37,7 +37,7 @@ host staging、私有 control API、公开 WebSocket、SQLite、原子资产发�
 | 5 | BBox/Voxel/Point Cloud | Partial | 三类 task 与 OBJ condition 通过真实 loopback；网页实际解析 OBJ condition 尚无证据。 |
 | 6 | PBR 全通道 | Pass | 六个 PBR 文件在持久化、重启和稳定导入目录后全部存在；真实网页 PBR 返回未执行。 |
 | 7 | 无 SID 单个/连续资产 | Pass | 三项资产经公开 WebSocket、重启和 ACK 后保持 A/B/C FIFO。 |
-| 8 | SID 重发/未知 SID/重连 | Pass | 相同 payload 幂等 `OK`，不同 payload 与未知 SID 为 `Fail`，且未知 SID 不进入 inbox；daemon 重启和 WebSocket 重连后结果不变。 |
+| 8 | SID 重发/终态兼容/未知 SID/重连 | Pending | active SID 相同 payload 幂等 `OK`；imported SID 相同 payload 幂等 `OK`、不同 payload 转入 inbox；未知 SID 仍为 `Fail` 且不进入 inbox；daemon 重启和 WebSocket 重连后结果不变。 |
 | 9 | ZBrush 各任务阶段退出 | Partial | 既有恢复测试覆盖 pending、processing、result_ready、importing 数据语义；真实 ZBrush 进程在四阶段退出未执行。 |
 | 10 | sidecar 各发布阶段被 kill | Partial | decode、file fsync、staging fsync、rename、publish fsync、DB commit 和 commit 后响应前 fault injection 全部覆盖，另有真实 daemon 强杀/重启；尚未在每个精确 failpoint 强杀 OS 进程。 |
 | 11 | Firefox/Safari + Chrome | Partial | 三种 browser 分类在三个同时存在的连接上通过；真实 Firefox/Safari/Chrome 进程并发未执行。 |

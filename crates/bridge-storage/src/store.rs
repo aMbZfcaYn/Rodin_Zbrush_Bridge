@@ -79,6 +79,12 @@ struct ImportCandidate {
     already_importing: bool,
 }
 
+struct CreateTaskOptions<'a> {
+    now: u64,
+    replace_active: bool,
+    faults: &'a mut dyn FaultInjector,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StoreStats {
     pub tasks: u64,
@@ -206,6 +212,50 @@ impl Store {
         payload: &str,
         now: u64,
     ) -> Result<()> {
+        let mut faults = NoFaults;
+        self.create_task_with_payload_mode(
+            sid,
+            condition_type,
+            config,
+            payload,
+            CreateTaskOptions {
+                now,
+                replace_active: false,
+                faults: &mut faults,
+            },
+        )
+    }
+
+    pub fn create_task_replacing_active_with_payload(
+        &mut self,
+        sid: &str,
+        condition_type: ConditionType,
+        config: &TaskConfig,
+        payload: &str,
+        now: u64,
+    ) -> Result<()> {
+        let mut faults = NoFaults;
+        self.create_task_with_payload_mode(
+            sid,
+            condition_type,
+            config,
+            payload,
+            CreateTaskOptions {
+                now,
+                replace_active: true,
+                faults: &mut faults,
+            },
+        )
+    }
+
+    fn create_task_with_payload_mode(
+        &mut self,
+        sid: &str,
+        condition_type: ConditionType,
+        config: &TaskConfig,
+        payload: &str,
+        options: CreateTaskOptions<'_>,
+    ) -> Result<()> {
         validate_sid(sid)?;
         if payload.is_empty() || payload.len() > 256 * 1024 * 1024 {
             return Err(StorageError::InvalidTaskPayload);
@@ -216,31 +266,57 @@ impl Store {
         if task_sid_seen(&transaction, sid)? {
             return Err(StorageError::DuplicateSid);
         }
-        let active: bool = transaction.query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM tasks
-                WHERE state IN ('pending', 'processing', 'result_ready', 'importing')
-            )",
-            [],
-            |row| row.get(0),
-        )?;
-        if active {
-            return Err(StorageError::ActiveTaskExists);
+        let active_sid: Option<String> = transaction
+            .query_row(
+                "SELECT sid FROM tasks
+                 WHERE state IN ('pending', 'processing', 'result_ready', 'importing')
+                 ORDER BY created_at, rowid LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(active_sid) = active_sid {
+            let active_state = task_state(&transaction, &active_sid)?;
+            if !options.replace_active
+                || !matches!(active_state, TaskState::Pending | TaskState::Processing)
+            {
+                return Err(StorageError::ActiveTaskExists);
+            }
+            ensure_transition(active_state, TaskState::Skipped)?;
+            let changed = transaction.execute(
+                "UPDATE tasks SET state = 'skipped', updated_at = ?2,
+                        lease_expires_at = NULL
+                 WHERE sid = ?1 AND state IN ('pending', 'processing')",
+                params![active_sid, to_i64(options.now)?],
+            )?;
+            if changed != 1 {
+                return Err(StorageError::InvalidTaskState);
+            }
+            transaction.execute(
+                "INSERT INTO audit_log (event, subject, created_at)
+                 VALUES ('task_replaced', ?1, ?2)",
+                params![active_sid, to_i64(options.now)?],
+            )?;
         }
         transaction.execute(
             "INSERT INTO task_sid_tombstones (sid, recorded_at) VALUES (?1, ?2)",
-            params![sid, to_i64(now)?],
+            params![sid, to_i64(options.now)?],
         )?;
         transaction.execute(
             "INSERT INTO tasks (sid, state, condition_type, created_at, updated_at)
              VALUES (?1, 'pending', ?2, ?3, ?3)",
-            params![sid, condition_type_text(condition_type), to_i64(now)?],
+            params![
+                sid,
+                condition_type_text(condition_type),
+                to_i64(options.now)?
+            ],
         )?;
         insert_config(&transaction, sid, config)?;
         transaction.execute(
             "INSERT INTO task_payloads (sid, payload) VALUES (?1, ?2)",
             params![sid, payload],
         )?;
+        options.faults.check(FaultPoint::DatabaseCommit)?;
         transaction.commit()?;
         Ok(())
     }
@@ -497,6 +573,26 @@ impl Store {
         now: u64,
     ) -> Result<PublishOutcome> {
         self.publish_task_result_with_faults(sid, files, now, &mut NoFaults)
+    }
+
+    /// Publishes a browser result while tolerating a stale SID from an imported task.
+    ///
+    /// An imported task can only acknowledge the exact result already stored for it;
+    /// a different payload is isolated in the direct inbox and never changes the task.
+    pub fn publish_task_result_or_enqueue_stale(
+        &mut self,
+        sid: &str,
+        files: &[IncomingFile<'_>],
+        location: [f64; 3],
+        now: u64,
+    ) -> Result<PublishOutcome> {
+        self.publish_task_result_or_enqueue_stale_with_faults(
+            sid,
+            files,
+            location,
+            now,
+            &mut NoFaults,
+        )
     }
 
     pub fn enqueue_inbox(
@@ -1064,6 +1160,39 @@ impl Store {
         self.publish_staged_task(sid, staged, now, faults)
     }
 
+    fn publish_task_result_or_enqueue_stale_with_faults(
+        &mut self,
+        sid: &str,
+        files: &[IncomingFile<'_>],
+        location: [f64; 3],
+        now: u64,
+        faults: &mut dyn FaultInjector,
+    ) -> Result<PublishOutcome> {
+        validate_sid(sid)?;
+        if location.iter().any(|value| !value.is_finite()) {
+            return Err(StorageError::CorruptDatabaseValue);
+        }
+        let before = self.task(sid)?.ok_or(StorageError::UnknownTask)?;
+        match before.state {
+            TaskState::Processing | TaskState::ResultReady => {
+                self.publish_task_result_with_faults(sid, files, now, faults)
+            }
+            TaskState::Imported => {
+                let staged = stage_asset(&self.staging_root, files, self.limits, faults)?;
+                if before.result_sha256.as_deref() == Some(staged.payload_sha256.as_str()) {
+                    return Ok(PublishOutcome::Idempotent {
+                        asset_id: before
+                            .result_asset_id
+                            .ok_or(StorageError::CorruptDatabaseValue)?,
+                        payload_sha256: staged.payload_sha256.clone(),
+                    });
+                }
+                self.publish_staged_inbox(staged, location, now, Some(sid), faults)
+            }
+            _ => Err(StorageError::InvalidTaskState),
+        }
+    }
+
     fn enqueue_inbox_with_faults(
         &mut self,
         files: &[IncomingFile<'_>],
@@ -1075,7 +1204,7 @@ impl Store {
             return Err(StorageError::CorruptDatabaseValue);
         }
         let staged = stage_asset(&self.staging_root, files, self.limits, faults)?;
-        self.publish_staged_inbox(staged, location, now, faults)
+        self.publish_staged_inbox(staged, location, now, None, faults)
     }
 
     fn publish_staged_task(
@@ -1131,6 +1260,7 @@ impl Store {
         staged: StagedAsset,
         location: [f64; 3],
         now: u64,
+        stale_sid: Option<&str>,
         faults: &mut dyn FaultInjector,
     ) -> Result<PublishOutcome> {
         let (mut staged, relative) = self.rename_staged(staged, faults)?;
@@ -1164,6 +1294,13 @@ impl Store {
                 location,
                 now,
             )?;
+            if let Some(sid) = stale_sid {
+                transaction.execute(
+                    "INSERT INTO audit_log (event, subject, created_at)
+                     VALUES ('stale_sid_routed_to_inbox', ?1, ?2)",
+                    params![sid, to_i64(now)?],
+                )?;
+            }
             faults.check(FaultPoint::DatabaseCommit)?;
             transaction.commit()?;
             Ok(asset_id)
@@ -2228,6 +2365,215 @@ mod tests {
     }
 
     #[test]
+    fn confirmed_submission_atomically_replaces_only_pending_or_processing() {
+        let root = TestRoot::new("replace-active-task");
+        let mut store = Store::open(&root.0, 0).expect("open store");
+        let first_config = TaskConfig {
+            text: "first".into(),
+            ..TaskConfig::default()
+        };
+        store
+            .create_task_with_payload(
+                "pending-task",
+                ConditionType::Image,
+                &first_config,
+                r#"{"id":"pending-task"}"#,
+                0,
+            )
+            .expect("create pending task");
+
+        let second_config = TaskConfig {
+            text: "second".into(),
+            ..TaskConfig::default()
+        };
+        store
+            .create_task_replacing_active_with_payload(
+                "processing-task",
+                ConditionType::Voxel,
+                &second_config,
+                r#"{"id":"processing-task"}"#,
+                1,
+            )
+            .expect("replace pending task");
+        assert_eq!(
+            store
+                .task("pending-task")
+                .expect("pending task")
+                .expect("pending task record")
+                .state,
+            TaskState::Skipped
+        );
+        assert_eq!(
+            store
+                .task("processing-task")
+                .expect("replacement task")
+                .expect("replacement task record")
+                .state,
+            TaskState::Pending
+        );
+
+        let leased = store
+            .lease_next(2, 30, 2_000)
+            .expect("lease replacement")
+            .expect("replacement task");
+        assert_eq!(leased.sid, "processing-task");
+        store
+            .create_task_replacing_active_with_payload(
+                "latest-task",
+                ConditionType::PointCloud,
+                &TaskConfig::default(),
+                r#"{"id":"latest-task"}"#,
+                3,
+            )
+            .expect("replace processing task");
+        assert_eq!(
+            store
+                .task("processing-task")
+                .expect("processing task")
+                .expect("processing task record")
+                .state,
+            TaskState::Skipped
+        );
+        assert_eq!(
+            store.task_payload("latest-task").expect("latest payload"),
+            Some(r#"{"id":"latest-task"}"#.to_owned())
+        );
+        assert_eq!(
+            store
+                .task_condition_type("latest-task")
+                .expect("latest condition"),
+            Some(ConditionType::PointCloud)
+        );
+        let audits: Vec<String> = store
+            .connection
+            .prepare(
+                "SELECT subject FROM audit_log WHERE event = 'task_replaced' ORDER BY sequence",
+            )
+            .expect("prepare audit query")
+            .query_map([], |row| row.get(0))
+            .expect("query replacement audits")
+            .collect::<std::result::Result<_, _>>()
+            .expect("collect replacement audits");
+        assert_eq!(audits, ["pending-task", "processing-task"]);
+    }
+
+    #[test]
+    fn replacement_rejection_rolls_back_and_preserves_completed_results() {
+        let root = TestRoot::new("replace-active-rollback");
+        let mut store = Store::open(&root.0, 0).expect("open store");
+        store
+            .create_task(
+                "active-task",
+                ConditionType::Image,
+                &TaskConfig::default(),
+                0,
+            )
+            .expect("create active task");
+        assert!(matches!(
+            store.create_task_replacing_active_with_payload(
+                "invalid-task",
+                ConditionType::Image,
+                &TaskConfig::default(),
+                "",
+                1,
+            ),
+            Err(StorageError::InvalidTaskPayload)
+        ));
+        assert_eq!(
+            store
+                .task("active-task")
+                .expect("active task")
+                .expect("active task record")
+                .state,
+            TaskState::Pending
+        );
+        assert_eq!(store.task("invalid-task").expect("invalid task"), None);
+
+        let mut faults = FailOnce(FaultPoint::DatabaseCommit);
+        assert!(matches!(
+            store.create_task_with_payload_mode(
+                "injected-task",
+                ConditionType::Image,
+                &TaskConfig::default(),
+                r#"{"id":"injected-task"}"#,
+                CreateTaskOptions {
+                    now: 2,
+                    replace_active: true,
+                    faults: &mut faults,
+                },
+            ),
+            Err(StorageError::Injected(FaultPoint::DatabaseCommit))
+        ));
+        assert_eq!(
+            store
+                .task("active-task")
+                .expect("active task after rollback")
+                .expect("active task record after rollback")
+                .state,
+            TaskState::Pending
+        );
+        assert_eq!(store.task("injected-task").expect("injected task"), None);
+        let replacement_audits: i64 = store
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE event = 'task_replaced'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("replacement audit count");
+        assert_eq!(replacement_audits, 0);
+
+        store
+            .lease_next(3, 30, 2_000)
+            .expect("lease active task")
+            .expect("active task");
+        store
+            .publish_task_result("active-task", &[model(MODEL_A)], 4)
+            .expect("publish completed result");
+        assert!(matches!(
+            store.create_task_replacing_active_with_payload(
+                "blocked-task",
+                ConditionType::Image,
+                &TaskConfig::default(),
+                r#"{"id":"blocked-task"}"#,
+                5,
+            ),
+            Err(StorageError::ActiveTaskExists)
+        ));
+        assert_eq!(
+            store
+                .task("active-task")
+                .expect("completed task")
+                .expect("completed task record")
+                .state,
+            TaskState::ResultReady
+        );
+        assert_eq!(store.task("blocked-task").expect("blocked task"), None);
+        store
+            .fail_task("active-task", 6)
+            .expect("finish completed task");
+        store
+            .create_task(
+                "blocked-task",
+                ConditionType::Image,
+                &TaskConfig::default(),
+                7,
+            )
+            .expect("rejected replacement SID was not reserved");
+        store
+            .fail_task("blocked-task", 8)
+            .expect("finish blocked task");
+        store
+            .create_task(
+                "injected-task",
+                ConditionType::Image,
+                &TaskConfig::default(),
+                9,
+            )
+            .expect("rolled back replacement SID was not reserved");
+    }
+
+    #[test]
     fn sid_tombstones_survive_clear_and_retention() {
         let root = TestRoot::new("sid-tombstones");
         let mut store = Store::open(&root.0, 0).expect("open store");
@@ -2317,6 +2663,64 @@ mod tests {
             Err(StorageError::UnknownTask)
         ));
         assert!(store.inbox().expect("inbox remains separate").is_empty());
+    }
+
+    #[test]
+    fn imported_sid_retries_idempotently_or_routes_new_payload_to_inbox() {
+        let root = TestRoot::new("imported-sid-compat");
+        let mut store = Store::open(&root.0, 0).expect("open store");
+        processing_task(&mut store, "imported-task", 0);
+        store
+            .publish_task_result("imported-task", &[model(MODEL_A)], 1)
+            .expect("publish generated result");
+        store
+            .begin_generated_import("imported-task", 2)
+            .expect("begin generated import");
+        store
+            .acknowledge_generated_import("imported-task", 3)
+            .expect("ack generated import");
+
+        let duplicate = store
+            .publish_task_result_or_enqueue_stale(
+                "imported-task",
+                &[model(MODEL_A)],
+                [0.0, 0.0, 0.0],
+                4,
+            )
+            .expect("duplicate imported result");
+        assert!(matches!(duplicate, PublishOutcome::Idempotent { .. }));
+        assert!(store.inbox().expect("empty inbox").is_empty());
+
+        let direct = store
+            .publish_task_result_or_enqueue_stale(
+                "imported-task",
+                &[model(MODEL_B)],
+                [1.0, 2.0, 3.0],
+                5,
+            )
+            .expect("route stale sid payload");
+        assert!(matches!(direct, PublishOutcome::Published { .. }));
+        assert_eq!(
+            store
+                .task("imported-task")
+                .expect("imported task")
+                .expect("imported task record")
+                .state,
+            TaskState::Imported
+        );
+        let inbox = store.inbox().expect("inbox");
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].sequence, 1);
+        let audit_subject: String = store
+            .connection
+            .query_row(
+                "SELECT subject FROM audit_log
+                 WHERE event = 'stale_sid_routed_to_inbox'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("stale SID audit");
+        assert_eq!(audit_subject, "imported-task");
     }
 
     #[test]

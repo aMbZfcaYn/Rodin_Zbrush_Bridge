@@ -167,7 +167,8 @@ OBJ condition 网页消费和 Unicode ZScript 实机编码仍按既有 Gate 留�
 - 图片/文本输入、最多 8 图、替换/删除/预览。
 - OneClick/Manual、代际、mode/effort、拓扑、面数、材质、分辨率。
 - image/BBox/voxel/pointCloud 和 current SubTool OBJ export。
-- Generate、Retry、Cancel、Clear、Status。
+- Generate、Retry、Cancel、Clear、Status；Generate 在用户确认后可原子替换
+  `pending`/`processing`，但不得替换 `result_ready`/`importing`。
 - 面板配置通过 daemon staging observer 即时同步；显式 `sync-config` 仅保留兼容/诊断用途，
   保证网页直送配置正确且普通控件点击不启动高频 CLI。
 - 任意面板状态下 `fetch_material_config.config.model` 都显式为 ZBrush 可导入格式，首版固定 `obj`。

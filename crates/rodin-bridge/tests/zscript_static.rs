@@ -312,6 +312,11 @@ fn phase_four_uses_only_the_legacy_command_baseline_and_writable_session_staging
     assert!(source.contains("[MemWriteString,RBPromptMem,rbPrompt,0,0]"));
     assert!(!source.contains("[MemWriteString,RBPromptMem,rbPrompt,0,1]"));
     assert!(source.contains("[If,[FileExists,promptPath],[FileDelete,promptPath]]"));
+    let clear_prompt_start = source.find("[RoutineDef,RBClearPrompt,").unwrap();
+    let clear_prompt_end = matching_bracket(&source, clear_prompt_start).unwrap();
+    let clear_prompt = &source[clear_prompt_start..=clear_prompt_end];
+    assert!(clear_prompt.contains("host/request/prompt.bin"));
+    assert!(clear_prompt.contains("[If,[FileExists,promptPath],[FileDelete,promptPath]]"));
     assert!(!source.contains("[MemWriteString,RBPanelMem,\"\",panelOffset,1]"));
     assert!(!source.contains("[MemWriteString,RBImageListMem,\"\",imageOffset,1]"));
     assert!(source.contains("[MemWriteString,RBPreviewMem,rbPreviewInput,0,0]"));
@@ -322,7 +327,9 @@ fn phase_four_uses_only_the_legacy_command_baseline_and_writable_session_staging
     assert!(!source.contains("preview.path"));
     assert!(!source.contains("[RoutineCall,RBRunBridge,\"sync-config\"]"));
     assert!(!source.contains("[RoutineCall,RBRunBridge,\"preview\"]"));
-    assert!(source.contains("[RoutineCall,RBRunBridge,\"submit\"]"));
+    assert!(source.contains("[RoutineCall,RBRunBridge,submitCommand]"));
+    assert!(source.contains("[VarSet,submitCommand,\"submit\"]"));
+    assert!(source.contains("[VarSet,submitCommand,\"submit-replace\"]"));
     assert!(source.contains("[RoutineCall,RBRunBridge,\"retry\"]"));
     assert!(source.contains("[RoutineCall,RBRunBridge,\"cancel\"]"));
     assert!(source.contains("[RoutineCall,RBRunBridge,\"clear\"]"));
@@ -331,6 +338,27 @@ fn phase_four_uses_only_the_legacy_command_baseline_and_writable_session_staging
     let image_writer_end = matching_bracket(&source, image_writer_start).unwrap();
     let image_writer = &source[image_writer_start..=image_writer_end];
     assert!(image_writer.contains("[If,[FileExists,listPath],[FileDelete,listPath]]"));
+    assert!(image_writer.contains("[If,[FileExists,listPath],[VarSet,imagesWritten,1]]"));
+    assert!(image_writer.contains("[MemSaveToFile,RBImageListMem,listPath,1]"));
+    assert!(!image_writer.contains("[If,[FileExists,listPath],,\r\n"));
+    let panel_writer_start = source.find("[RoutineDef,RBWritePanel,").unwrap();
+    let panel_writer_end = matching_bracket(&source, panel_writer_start).unwrap();
+    let panel_writer = &source[panel_writer_start..=panel_writer_end];
+    let panel_delete = panel_writer
+        .find("[If,[FileExists,panelPath],[FileDelete,panelPath]]")
+        .unwrap();
+    let panel_save = panel_writer
+        .find("[MemSaveToFile,RBPanelMem,panelPath,1]")
+        .unwrap();
+    let panel_readback = panel_writer
+        .find("[MemCreateFromFile,RBStatusMem,panelPath]")
+        .unwrap();
+    assert!(panel_delete < panel_save && panel_save < panel_readback);
+    assert!(panel_writer.contains("[StrMerge,\"text_to=\",rbTextMode,rbNewline]"));
+    assert!(panel_writer.contains("[StrFind,expectedTextMode,panelText]>=0"));
+    assert!(panel_writer.contains("[VarSet,panelWritten,1]"));
+    assert!(panel_writer.contains("[MemSaveToFile,RBPanelMem,panelPath,1]"));
+    assert!(!panel_writer.contains("[If,[FileExists,panelPath],,\r\n"));
     let preview_start = source.find("[RoutineDef,RBPreparePreview,").unwrap();
     let preview_end = matching_bracket(&source, preview_start).unwrap();
     let preview = &source[preview_start..=preview_end];
@@ -464,13 +492,74 @@ fn phase_four_submit_and_retry_preserve_host_boundaries() {
     let submit_start = source.find("[RoutineDef,RBSubmit,").unwrap();
     let submit_end = matching_bracket(&source, submit_start).unwrap();
     let submit = &source[submit_start..=submit_end];
+    for declared_output in [
+        "[VarSet,replaceActive,0]",
+        "[VarSet,conditionExported,0]",
+        "[VarSet,promptWritten,0]",
+        "[VarSet,imagesWritten,0]",
+        "[VarSet,panelWritten,0]",
+    ] {
+        assert!(submit.contains(declared_output));
+    }
     let export = submit
-        .find("[RoutineCall,RBExportCondition,#conditionExported]")
+        .find("[RoutineCall,RBExportCondition,conditionExported]")
         .unwrap();
     let export_guard = submit.find("conditionExported==0").unwrap();
-    let command = submit.find("[RoutineCall,RBRunBridge,\"submit\"]").unwrap();
+    let command = submit
+        .find("[RoutineCall,RBRunBridge,submitCommand]")
+        .unwrap();
     assert!(export < export_guard && export_guard < command);
+    let mode_staging = submit.find("[If,rbTextMode,").unwrap();
+    let images = submit
+        .find("[RoutineCall,RBWriteImages,imagesWritten]")
+        .unwrap();
+    let panel = submit
+        .find("[RoutineCall,RBWritePanel,panelWritten]")
+        .unwrap();
+    assert!(mode_staging < images && images < panel && panel < command);
+    assert!(submit.contains("[RoutineCall,RBWritePrompt,promptWritten]"));
+    assert!(submit.contains("[RoutineCall,RBClearPrompt]"));
+    assert!(submit.contains("promptWritten==0"));
+    assert!(submit.contains("imagesWritten==0"));
+    assert!(submit.contains("panelWritten==0"));
     assert!(submit.contains("No task was created."));
+    assert!(submit.contains("[RoutineCall,RBConfirmTaskReplacement,replaceActive]"));
+    assert!(submit.contains("[RoutineCall,RBRunBridge,submitCommand]"));
+    assert!(submit.contains("submit-replace"));
+    for invalid_output_call in [
+        "RBConfirmTaskReplacement,#replaceActive",
+        "RBExportCondition,#conditionExported",
+        "RBWritePrompt,#promptWritten",
+        "RBWriteImages,#imagesWritten",
+        "RBWritePanel,#panelWritten",
+    ] {
+        assert!(!submit.contains(invalid_output_call));
+    }
+
+    let confirmation_start = source
+        .find("[RoutineDef,RBConfirmTaskReplacement,")
+        .unwrap();
+    let confirmation_end = matching_bracket(&source, confirmation_start).unwrap();
+    let confirmation = &source[confirmation_start..=confirmation_end];
+    assert!(confirmation.contains("host/status/task.txt"));
+    assert!(confirmation.contains("status=pending"));
+    assert!(confirmation.contains("status=processing"));
+    assert!(confirmation.contains("[StrFind,\"status=pending\",taskText]>=0"));
+    assert!(confirmation.contains("[StrFind,\"status=processing\",taskText]>=0"));
+    assert!(confirmation.contains("[NoteIButton,\"Replace Task\"]"));
+    assert!(confirmation.contains("[NoteIButton,\"Keep Current\"]"));
+    assert!(confirmation.contains("The previous task will be cancelled."));
+
+    let stage_config_start = source.find("[RoutineDef,RBStageConfig,").unwrap();
+    let stage_config_end = matching_bracket(&source, stage_config_start).unwrap();
+    let stage_config = &source[stage_config_start..=stage_config_end];
+    assert!(stage_config.contains("[VarSet,promptWritten,0]"));
+    assert!(stage_config.contains("[VarSet,panelWritten,0]"));
+
+    let sync_config_start = source.find("[RoutineDef,RBSyncConfig,").unwrap();
+    let sync_config_end = matching_bracket(&source, sync_config_start).unwrap();
+    let sync_config = &source[sync_config_start..=sync_config_end];
+    assert!(sync_config.contains("[VarSet,configStaged,0]"));
 
     let retry_start = source.find("[RoutineDef,RBRetry,").unwrap();
     let retry_end = matching_bracket(&source, retry_start).unwrap();

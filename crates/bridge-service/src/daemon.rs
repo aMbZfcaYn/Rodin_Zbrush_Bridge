@@ -103,6 +103,8 @@ enum ControlCommand {
     SubmitSnapshot {
         sid: String,
         snapshot: String,
+        #[serde(default)]
+        replace_active: bool,
     },
     RetryCurrent {
         sid: String,
@@ -517,7 +519,9 @@ fn persist_asset(
         .collect::<Vec<_>>();
     let accepted = store.lock().is_ok_and(|mut store| {
         if let Some(sid) = sid.as_deref() {
-            store.publish_task_result(sid, &incoming, now()).is_ok()
+            store
+                .publish_task_result_or_enqueue_stale(sid, &incoming, location, now())
+                .is_ok()
         } else {
             store.enqueue_inbox(&incoming, location, now()).is_ok()
         }
@@ -558,9 +562,11 @@ async fn control_command(
             condition_type,
         } => sync_config(&state, config, &condition_type).await,
         ControlCommand::SubmitTask { sid, task } => submit_task(&state, sid, task).await,
-        ControlCommand::SubmitSnapshot { sid, snapshot } => {
-            submit_snapshot(&state, sid, snapshot).await
-        }
+        ControlCommand::SubmitSnapshot {
+            sid,
+            snapshot,
+            replace_active,
+        } => submit_snapshot(&state, sid, snapshot, replace_active).await,
         ControlCommand::RetryCurrent { sid } => retry_current(&state, sid).await,
         ControlCommand::Cancel => cancel_current(&state).await,
         ControlCommand::Clear => clear_current(&state).await,
@@ -847,7 +853,12 @@ async fn sync_config(state: &SharedState, config: Value, condition_type: &str) -
     json!({"ok":true})
 }
 
-async fn submit_snapshot(state: &SharedState, sid: String, snapshot: String) -> Value {
+async fn submit_snapshot(
+    state: &SharedState,
+    sid: String,
+    snapshot: String,
+    replace_active: bool,
+) -> Value {
     if !valid_snapshot_sid(&sid) || snapshot != format!("host-task-{sid}.json") {
         return json!({"ok":false,"error":"invalid_task_snapshot"});
     }
@@ -895,7 +906,15 @@ async fn submit_snapshot(state: &SharedState, sid: String, snapshot: String) -> 
     ) else {
         return json!({"ok":false,"error":"invalid_task"});
     };
-    submit_task_with_config(state, sid, task, panel.config, panel.condition_type).await
+    submit_task_with_config(
+        state,
+        sid,
+        task,
+        panel.config,
+        panel.condition_type,
+        replace_active,
+    )
+    .await
 }
 
 async fn submit_task(state: &SharedState, sid: String, task: Value) -> Value {
@@ -908,7 +927,15 @@ async fn submit_task(state: &SharedState, sid: String, task: Value) -> Value {
         Some("pointCloud") => ConditionType::PointCloud,
         _ => ConditionType::Image,
     };
-    submit_task_with_config(state, sid, task, TaskConfig::default(), condition_type).await
+    submit_task_with_config(
+        state,
+        sid,
+        task,
+        TaskConfig::default(),
+        condition_type,
+        false,
+    )
+    .await
 }
 
 async fn submit_task_with_config(
@@ -917,6 +944,7 @@ async fn submit_task_with_config(
     task: Value,
     config: TaskConfig,
     condition_type: ConditionType,
+    replace_active: bool,
 ) -> Value {
     let payload = match serde_json::to_string(&task) {
         Ok(payload) => payload,
@@ -926,17 +954,25 @@ async fn submit_task_with_config(
     let sid_for_store = sid.clone();
     let config_for_store = config.clone();
     let created = tokio::task::spawn_blocking(move || {
-        store
-            .lock()
-            .map_err(|_| ())?
-            .create_task_with_payload(
+        let mut store = store.lock().map_err(|_| ())?;
+        let result = if replace_active {
+            store.create_task_replacing_active_with_payload(
                 &sid_for_store,
                 condition_type,
                 &config_for_store,
                 &payload,
                 now(),
             )
-            .map_err(|_| ())
+        } else {
+            store.create_task_with_payload(
+                &sid_for_store,
+                condition_type,
+                &config_for_store,
+                &payload,
+                now(),
+            )
+        };
+        result.map_err(|_| ())
     })
     .await;
     if !matches!(created, Ok(Ok(()))) {

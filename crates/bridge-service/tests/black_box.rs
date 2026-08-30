@@ -642,6 +642,35 @@ async fn phase_five_pbr_sid_and_direct_fifo_survive_restart_without_overwrite() 
         .expect("ack generated PBR import")["ok"],
         true
     );
+    let mut stale_socket = connect(&descriptor, ORIGIN).await;
+    let mut stale_sid_direct = direct("direct-after-import.obj", "Q0hBTkdFRAo=");
+    stale_sid_direct["data"]["sid"] = Value::String(sid.to_owned());
+    assert_eq!(
+        exchange(&mut stale_socket, stale_sid_direct).await["data"],
+        "OK"
+    );
+    stale_socket
+        .close(None)
+        .await
+        .expect("close stale sid browser");
+    let stale_begin = send_control(
+        &descriptor,
+        &json!({"command":"begin_import"}),
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("begin stale sid inbox import");
+    assert_eq!(stale_begin["source"], "inbox");
+    assert_eq!(
+        send_control(
+            &descriptor,
+            &json!({"command":"ack_import"}),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("ack stale sid inbox import")["ok"],
+        true
+    );
     let status = send_control(
         &descriptor,
         &json!({"command":"status"}),
@@ -927,6 +956,135 @@ async fn phase_four_sync_submit_and_retry_use_the_persisted_snapshot() {
     let mut expected = first;
     expected["id"] = Value::String("phase4-task-002".to_owned());
     assert_eq!(retry_task["task"], expected);
+    stop(&descriptor, daemon).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn confirmed_submit_replaces_pending_and_processing_but_preserves_ready_result() {
+    let root = TestRoot::new("replace-active-submit");
+    let (descriptor, daemon) = start(&root.0).await;
+    let fixture: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../protocol-fixtures/v1/flows/02-task-roundtrip.json"
+    )))
+    .expect("task fixture");
+    let template = fixture["messages"][1]["message"]["task"].clone();
+    let submit = |sid: &str, replace_active: bool| {
+        let snapshot = format!("host-task-{sid}.json");
+        let mut submitted_task = template.clone();
+        submitted_task["id"] = Value::String(sid.to_owned());
+        fs::create_dir_all(root.0.join("staging")).expect("create staging");
+        fs::write(
+            root.0.join("staging").join(&snapshot),
+            serde_json::to_vec(&submitted_task).expect("serialize task"),
+        )
+        .expect("write task snapshot");
+        json!({
+            "command":"submit_snapshot",
+            "sid":sid,
+            "snapshot":snapshot,
+            "replace_active":replace_active
+        })
+    };
+
+    assert_eq!(
+        send_control(
+            &descriptor,
+            &submit("pending-task", false),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("submit pending task")["ok"],
+        true
+    );
+    assert_eq!(
+        send_control(
+            &descriptor,
+            &submit("rejected-task", false),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("reject unconfirmed replacement")["ok"],
+        false
+    );
+    assert_eq!(
+        send_control(
+            &descriptor,
+            &submit("processing-task", true),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("replace pending task")["ok"],
+        true
+    );
+
+    let mut socket = connect(&descriptor, ORIGIN).await;
+    assert_eq!(
+        exchange(
+            &mut socket,
+            model_request(Some("pending-task"), "late-pending.obj")
+        )
+        .await["data"],
+        "Fail"
+    );
+    assert_eq!(
+        exchange(&mut socket, json!({"type":"fetch_task"})).await["sid"],
+        "processing-task"
+    );
+    socket
+        .close(None)
+        .await
+        .expect("close processing connection");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(
+        send_control(
+            &descriptor,
+            &submit("ready-task", true),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("replace processing task")["ok"],
+        true
+    );
+    let mut socket = connect(&descriptor, ORIGIN).await;
+    assert_eq!(
+        exchange(
+            &mut socket,
+            model_request(Some("processing-task"), "late-processing.obj")
+        )
+        .await["data"],
+        "Fail"
+    );
+    assert_eq!(
+        exchange(&mut socket, json!({"type":"fetch_task"})).await["sid"],
+        "ready-task"
+    );
+    assert_eq!(
+        exchange(
+            &mut socket,
+            model_request(Some("ready-task"), "RodinResult.obj")
+        )
+        .await["data"],
+        "OK"
+    );
+    assert_eq!(
+        send_control(
+            &descriptor,
+            &submit("blocked-by-result", true),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("preserve ready result")["ok"],
+        false
+    );
+    assert_eq!(
+        exchange(
+            &mut socket,
+            model_request(Some("ready-task"), "RodinResult.obj")
+        )
+        .await["data"],
+        "OK"
+    );
     stop(&descriptor, daemon).await;
 }
 

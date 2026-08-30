@@ -392,6 +392,12 @@ async fn rejected_host_command_writes_an_actionable_ascii_error_projection() {
     assert!(error.is_ascii());
     assert!(error.contains("code=command_rejected"));
     assert!(error.contains("action="));
+    assert!(run_cli(root.0.clone(), &["status"]).await.success());
+    assert_eq!(
+        fs::read_to_string(root.0.join("host/status/error.txt"))
+            .expect("preserved error projection"),
+        error
+    );
     let descriptor = read_descriptor(&root.0).expect("daemon descriptor");
     send_control(
         &descriptor,

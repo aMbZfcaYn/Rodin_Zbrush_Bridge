@@ -314,7 +314,9 @@ RodinBridge/
 - 高频动作保留在面板：输入模式、Generate、Import Result、Status、Cancel/Clear。
 - 大量低频配置应使用紧凑分组或 Note 界面，避免继续堆叠几十个同级按钮。
 - 不依赖后台 UI 更新。按钮点击时读取最新状态；状态变化通过 NoteBar、Status 和 marker 呈现。
-- Generate 不应因为缺少异步回调而永久禁用。handler 必须根据事实状态决定提交或显示冲突。
+- Generate 不应因为缺少异步回调而永久禁用。读取到 `pending`/`processing` 时应提示用户，
+  确认后由 sidecar 原子跳过旧 task 并创建新 task；`result_ready`/`importing` 仍显示冲突。
+  状态投影只用于提示，SQLite 事务中的真实状态决定是否允许替换。
 - 图片预览由 sidecar 跨平台生成，不调用 PowerShell。
 - ZScript 源保持 ASCII；多语言界面通过外部本地化资源处理。
 

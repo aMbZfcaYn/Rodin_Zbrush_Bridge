@@ -146,7 +146,7 @@ SID 兼容读取顺序：`data.sid`，其次顶层 `sid`。
 }
 ```
 
-非空 asset 在内容校验中失败时仍返回 `send_model_return` + `data: "Fail"`；`sid` 回显请求中的 SID，无 SID 时为 null。详细失败原因写入任务状态和去敏日志。若请求携带的是一个仍 active 的 SID，任务可以转为 failed；未知 SID 只能拒绝，不能创建记录。
+非空 asset 在内容校验中失败时仍返回 `send_model_return` + `data: "Fail"`；`sid` 回显请求中的 SID，无 SID 时为 null。详细失败原因写入任务状态和去敏日志。若请求携带的是一个仍 active 的 SID，任务可以转为 failed；未知 SID 只能拒绝，不能创建记录。为兼容网页在生成完成后继续复用旧 SID 的行为，`imported` SID 另有受限处理：与已保存生成结果相同的 payload 按幂等重试返回 `OK`，不同 payload 作为无 SID 网页资产原子写入 inbox，并在同一事务中记录去敏审计事件；其他终态仍拒绝。
 
 ### 3.4 `fetch_task`
 
@@ -355,7 +355,9 @@ SimReady 是 Omniverse 专属扩展，不是 Blender/C4D/ZBrush 通用契约，�
 
 - ZScript 不解析 JSON。
 - 安装目录只读。
-- 一次只允许一个 active generation task，但网页直送队列可以积压。
+- 一次只允许一个 active generation task，但网页直送队列可以积压。用户确认的新提交
+  可以在同一数据库事务中把现有 `pending`/`processing` task 转为 `skipped` 并创建新的
+  `pending` task；`result_ready`/`importing` 不可被替换。
 - staging 文件由 ZScript 完整写入后，才调用 sidecar CLI 快照。
 - daemon 是状态唯一写者；CLI 不直接更改数据库。
 
@@ -402,6 +404,7 @@ sidecar 已通过标准安装布局校验并发布 `bridge.txt` 后用于官方�
 | `sync-config` | 显式快照面板配置，供兼容/诊断调用；正常 ZScript 点击由 daemon staging observer 更新 `fetch_material_config` |
 | `preview` | 显式生成固定 `preview.png`，供兼容/诊断调用；正常 ZScript 点击由 daemon staging observer 异步生成 |
 | `submit` | 快照输入并创建任务，必要时打开/唤醒网页 |
+| `submit-replace` | 用户确认后快照输入，原子替换现有 `pending`/`processing` task；无 active task 时等同 `submit` |
 | `retry` | 从最近一个已终结 task 的持久化 payload 派生新 SID 和新 task |
 | `cancel` | 跳过当前 active task |
 | `clear` | 清理当前 task/result，不清理网页直送 inbox |
@@ -430,7 +433,7 @@ host/request/
   preview.txt
 ```
 
-`panel.ini` 使用 UTF-8、ASCII key、每行 `key=value`。ZScript 写出的 bool 只能是 `0` 或 `1`。未知 key 忽略并记录一次 debug 日志。文本 staging 不写 C 字符串终止 NUL；为兼容已加载的旧 ZScript，sidecar 可以移除文件末尾连续 NUL，但必须拒绝正文中嵌入的 NUL。
+`panel.ini` 使用 UTF-8、ASCII key、每行 `key=value`。ZScript 写出的 bool 只能是 `0` 或 `1`。未知 key 忽略并记录一次 debug 日志。文本 staging 不写 C 字符串终止 NUL；为兼容已加载的旧 ZScript，sidecar 可以移除文件末尾连续 NUL，但必须拒绝正文中嵌入的 NUL。ZScript 更新已有 `panel.ini` 时必须先删除旧文件并验证删除成功，写入后至少读回确认本次 `text_to` 值；失败必须停止本次提交，禁止继续使用旧配置。
 
 `images.txt` 每行一个绝对路径，最多 8 行。`preview.txt` 保存当前预览图片的绝对路径。
 ZScript 在图片槽位改变时删除旧 `preview.png` 并写入 `preview.txt`；预览按钮只显示已经完成的
@@ -445,11 +448,26 @@ request 文件因此只使用该宿主已验证的扩展名。`prompt.bin` 由 s
 UTF-16 BOM、UTF-8 和平台 legacy code page 的顺序解码。解码失败必须向用户返回错误，
 不能静默替换成乱码后提交。
 
-`submit` 命令必须在持有 staging lock 时读取一致快照，并在 daemon 已启动后把完整 task
-发布为 session `staging/` 下的原子 JSON 快照。control API 只传递经过单路径组件校验的
-快照名，daemon 读取后删除该临时文件，并把 payload 持久化到 SQLite。原始
+`submit` 和 `submit-replace` 命令必须在持有 staging lock 时读取一致快照，并在 daemon
+已启动后把完整 task 发布为 session `staging/` 下的原子 JSON 快照。control API 只传递
+经过单路径组件校验的快照名，daemon 读取后删除该临时文件，并把 payload 持久化到
+SQLite。`submit-replace` 只能在 ZScript 读取状态投影并由用户确认后调用；状态投影可以
+滞后，daemon 必须在写事务内重新检查真实状态。原始
 `host/request/` 文件可以继续被面板改写；`retry` 只能读取最近已终结 task 的 SQLite
 payload 和 config、替换为新 SID 后创建新 task，禁止重新读取 `host/request/`。
+Generate 在文本模式下必须先发布非空 `prompt.bin`，在图片模式下只需清理陈旧
+`prompt.bin`；随后发布 `images.txt`，最后发布并验证 `panel.ini`，再启动 `submit` 或
+`submit-replace`。`panel.ini` 是本轮宿主输入完成的提交标记。sidecar 必须按 `text_to`
+严格校验输入，禁止根据 prompt 或图片是否为空自行猜测输入模式。
+
+替换事务必须满足：新 SID、payload 和 config 在事务前已完成验证；现有 task 只有在
+`pending` 或 `processing` 时才能转为 `skipped`；旧 task 转换、新 SID ownership tombstone
+和新 `pending` task 必须一次提交。任一步失败必须整体回滚。若旧结果先进入
+`result_ready`，替换必须拒绝并保留资产；若替换先提交，旧 SID 的迟到结果必须拒绝，
+不得降级为网页直送资产。
+
+采用该语义的理由是当前公开网页契约没有失败任务通知；用户确认的新 Generate 是宿主侧
+唯一可靠的替换意图。它只终结尚无持久结果的 task，不能用来清除或覆盖已完成资产。
 
 daemon 启动时可以从完整有效的 `panel.ini` 恢复最近面板配置；文件缺失或损坏时使用完整
 默认配置。无论恢复或同步结果如何，`model` 都固定归一化为 `obj`，且不产生 SimReady 字段。
@@ -478,7 +496,8 @@ revision=<monotonic integer>
 ```
 
 marker 或文本投影必须通过临时文件加 rename 更新。ZScript 读到缺失/损坏投影时显示 unknown，并调用 `ensure`；禁止自行猜测 idle。
-`error.txt` 由短生命周期 CLI 命令拥有：失败命令原子写入，下一次成功 CLI 命令清除。
+`error.txt` 由短生命周期 CLI 命令拥有：失败命令原子写入，下一次成功的宿主操作命令清除。
+成功的 `status`、`health` 和 `diagnose` 只读取或刷新状态，不得清除上一条操作错误。
 daemon 的连接、心跳或普通状态刷新不得清除该文件，否则在线网页会掩盖宿主提交失败的原因。
 
 ### 5.5 稳定导入目录
@@ -531,9 +550,11 @@ pending -> processing -> result_ready -> importing -> imported
 约束：
 
 - terminal state 不可再次转换。
-- `send_model` 只允许 active SID 进入 `result_ready`。
+- `send_model` 只允许 active SID 进入 `result_ready`；`imported` SID 不得修改生成任务，只能按 3.3 的兼容规则幂等确认或写入 inbox。
 - 导入失败从 `importing` 回到 `result_ready`，并记录尝试次数。
 - `fetch_task` 只租赁 pending。
+- 用户确认的新提交可以把 `pending`/`processing` 原子转为 `skipped` 并创建新 task；
+  `result_ready`/`importing` 禁止被替换。
 - clear 是删除用户可见记录，不是另一个状态；必须写 audit log。
 
 Legacy 查询映射：
@@ -565,6 +586,7 @@ queued -> active -> importing -> consumed
 - 相同 SID 的第二个任务提交必须拒绝。daemon 首次接受 SID 时必须在同一事务中写入
   session-lifetime ownership tombstone；`clear`、task retention 和 audit retention 均不得
   删除该 tombstone，避免迟到结果在 SID 被复用后归属到新任务。
+- 被新提交替换的旧 SID 保持 tombstone 和 `skipped` 终态；迟到结果必须拒绝。`imported` 终态的网页兼容提交不属于生成结果重试，必须经过 payload 摘要比较并转入独立 inbox。
 - 同一 active SID 的相同结果重发可以按 payload SHA-256 幂等返回 OK。
 - 同一 SID 的不同结果重发必须拒绝，除非显式进入允许 replacement 的协议版本。
 - daemon 启动时必须检查 DB schema、未完成 staging、import lock、租约和资产目录。
@@ -579,7 +601,7 @@ queued -> active -> importing -> consumed
 - C4D 参考 TaskPayload 的逐字段 golden fixture。
 - `websocket-api.md` 四个主要时序的逐消息 golden fixture。
 - 无文件 `send_model` 探测返回兼容 Fail。
-- 有 SID、无 SID、未知 SID 三种路由。
+- active SID、imported SID（相同/不同 payload）、无 SID、未知 SID 四种路由。
 - `fetch_material_config.config.model` 始终为 ZBrush 可导入格式且缺失时测试失败。
 - Firefox/Safari OneClick fallback 按 connection 隔离，Chrome 连接不受影响。
 - `fetch_sim_ready` 原样包入 `default`；公开 socket 拒绝 `close_server`。

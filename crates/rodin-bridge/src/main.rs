@@ -31,9 +31,12 @@ async fn main() -> ExitCode {
     match parse_arguments() {
         Ok(arguments) => {
             let root = arguments.root.clone();
+            let clear_error_on_success = command_clears_error(&arguments.command);
             match run(arguments).await {
                 Ok(()) => {
-                    clear_error_projection(&root);
+                    if clear_error_on_success {
+                        clear_error_projection(&root);
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(message) => {
@@ -87,15 +90,21 @@ async fn run(arguments: Arguments) -> Result<(), &'static str> {
             )
             .await
         }
-        "submit" => {
+        "submit" | "submit-replace" => {
             ensure(&arguments.root, effective_host_pid(arguments.host_pid)).await?;
             let _lock = HostRequestLock::acquire(&arguments.root)?;
             let sid = generate_token().map_err(|_| "cannot generate task SID")?;
             let prepared = prepare_host_task(&arguments.root, sid.clone())?;
             let snapshot = write_task_snapshot(&arguments.root, &prepared)?;
+            let replace_active = arguments.command == "submit-replace";
             control_auto(
                 &arguments,
-                json!({"command":"submit_snapshot","sid":sid,"snapshot":snapshot}),
+                json!({
+                    "command":"submit_snapshot",
+                    "sid":sid,
+                    "snapshot":snapshot,
+                    "replace_active":replace_active
+                }),
             )
             .await
         }
@@ -287,7 +296,20 @@ fn effective_host_pid(explicit: Option<u32>) -> Option<u32> {
 }
 
 fn write_error_projection(root: &Path, message: &'static str) {
-    let (code, action) = match message {
+    let (code, action) = error_projection_details(message);
+    let body = format!("code={code}\ndetail={message}\naction={action}\n");
+    let _ = write_status_file(root, "error.txt", &body);
+}
+
+fn command_clears_error(command: &str) -> bool {
+    !matches!(
+        command,
+        "daemon" | "status" | "health" | "diagnose" | "maintain"
+    )
+}
+
+fn error_projection_details(message: &'static str) -> (&'static str, &'static str) {
+    match message {
         "cannot start daemon" | "daemon did not become healthy" => (
             "sidecar_start_failed",
             "Verify the sidecar exists, is trusted by the OS, and Rodin ports are available.",
@@ -300,13 +322,19 @@ fn write_error_projection(root: &Path, message: &'static str) {
             "command_rejected",
             "Check Status; the requested asset or operation may not be available.",
         ),
+        "text mode requires a prompt" | "image mode requires at least one image" => (
+            "invalid_host_input",
+            "Select the intended input mode, stage its input again, then retry Generate.",
+        ),
+        message if message.starts_with("panel configuration") => (
+            "invalid_host_input",
+            "Update a panel control to restage the configuration, then retry Generate.",
+        ),
         _ => (
             "sidecar_unavailable",
             "Check the plugin installation and retry Status or Diagnostics.",
         ),
-    };
-    let body = format!("code={code}\ndetail={message}\naction={action}\n");
-    let _ = write_status_file(root, "error.txt", &body);
+    }
 }
 
 fn clear_error_projection(root: &Path) {
@@ -609,7 +637,10 @@ impl Drop for EnsureLock {
 
 #[cfg(test)]
 mod tests {
-    use super::{derive_modern_session_root, is_modern_host_version, valid_session_component};
+    use super::{
+        command_clears_error, derive_modern_session_root, error_projection_details,
+        is_modern_host_version, valid_session_component,
+    };
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -650,5 +681,22 @@ mod tests {
             "session-01"
         )
         .is_err());
+    }
+
+    #[test]
+    fn status_preserves_actionable_host_input_errors() {
+        assert!(!command_clears_error("status"));
+        assert!(!command_clears_error("health"));
+        assert!(!command_clears_error("diagnose"));
+        assert!(command_clears_error("submit"));
+        assert!(command_clears_error("clear"));
+        assert_eq!(
+            error_projection_details("image mode requires at least one image").0,
+            "invalid_host_input"
+        );
+        assert_eq!(
+            error_projection_details("panel configuration is unavailable").0,
+            "invalid_host_input"
+        );
     }
 }

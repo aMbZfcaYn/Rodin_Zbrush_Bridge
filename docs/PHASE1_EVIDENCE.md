@@ -28,7 +28,8 @@
 
 - `TaskState` 的 8 x 8 转换矩阵逐对断言，terminal state 全部不可再转换。
 - `InboxState` 的 4 x 4 转换矩阵逐对断言。
-- storage API 另行断言 pending、active、consumed 和 terminal 状态下的非法 publish/import/ACK。
+- storage API 另行断言 pending、active、consumed 和 terminal 状态下的非法任务 publish/import/ACK；
+  `imported` SID 的网页兼容提交另行验证为幂等确认或 inbox 路由。
 - config 测试覆盖默认值、全部文档 enum、bool 字符串、数值上下界、NaN/Infinity 和
   Gen 1.5/2/2.5 的 mode/resolution/effort 规则。
 

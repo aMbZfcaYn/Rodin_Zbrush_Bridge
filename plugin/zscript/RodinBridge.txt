@@ -161,20 +161,30 @@
 ,textValue,panelOffset]
 
 [RoutineDef,RBWritePrompt,
+    [VarSet,promptWritten,0]
     [VarSet,promptPath,[StrMerge,rbSessionRoot,"host/request/prompt.bin"]]
     [If,[MemGetSize,RBPromptMem],[MemDelete,RBPromptMem]]
     [MemCreate,RBPromptMem,65536,0]
     [VarSet,written,[MemWriteString,RBPromptMem,rbPrompt,0,0]]
     [If,written>0,
         [MemResize,RBPromptMem,written]
+        [If,[FileExists,promptPath],[FileDelete,promptPath]]
         [MemSaveToFile,RBPromptMem,promptPath,1]
+        [If,[FileExists,promptPath],[VarSet,promptWritten,1]]
     ,
         [If,[FileExists,promptPath],[FileDelete,promptPath]]
+        [If,[FileExists,promptPath],,[VarSet,promptWritten,1]]
     ]
     [MemDelete,RBPromptMem]
+,promptWritten]
+
+[RoutineDef,RBClearPrompt,
+    [VarSet,promptPath,[StrMerge,rbSessionRoot,"host/request/prompt.bin"]]
+    [If,[FileExists,promptPath],[FileDelete,promptPath]]
 ]
 
 [RoutineDef,RBWritePanel,
+    [VarSet,panelWritten,0]
     [VarSet,rbQuality,[IGet,"ZPlugin:Rodin Bridge:Polygon Count"]]
     [VarSet,rbHeight,[IGet,"ZPlugin:Rodin Bridge:Height"]]
     [VarSet,rbVoxelWeight,[IGet,"ZPlugin:Rodin Bridge:Voxel Weight"]]
@@ -201,9 +211,19 @@
     [RoutineCall,RBAppendPanel,[StrMerge,"pcd_condition_uncertainty=",rbPcdUncertainty,rbNewline],panelOffset]
     [RoutineCall,RBAppendPanel,[StrMerge,"model=obj",rbNewline],panelOffset]
     [If,panelOffset>0,[MemResize,RBPanelMem,panelOffset]]
+    [If,[FileExists,panelPath],[FileDelete,panelPath]]
     [MemSaveToFile,RBPanelMem,panelPath,1]
+    [If,[FileExists,panelPath],
+        [If,[MemGetSize,RBStatusMem],[MemDelete,RBStatusMem]]
+        [MemCreateFromFile,RBStatusMem,panelPath]
+        [VarSet,panelText,""]
+        [MemReadString,RBStatusMem,panelText,0,0,0,255]
+        [MemDelete,RBStatusMem]
+        [VarSet,expectedTextMode,[StrMerge,"text_to=",rbTextMode,rbNewline]]
+        [If,[StrFind,expectedTextMode,panelText]>=0,[VarSet,panelWritten,1]]
+    ]
     [MemDelete,RBPanelMem]
-]
+,panelWritten]
 
 [RoutineDef,RBAppendImage,
     [If,imageOffset>0,
@@ -215,6 +235,7 @@
 ,imagePath,imageOffset]
 
 [RoutineDef,RBWriteImages,
+    [VarSet,imagesWritten,0]
     [VarSet,listPath,[StrMerge,rbSessionRoot,"host/request/images.txt"]]
     [If,[FileExists,listPath],[FileDelete,listPath]]
     [If,[MemGetSize,RBImageListMem],[MemDelete,RBImageListMem]]
@@ -236,19 +257,34 @@
     ]
     [If,imageOffset>0,[MemResize,RBImageListMem,imageOffset]]
     [MemSaveToFile,RBImageListMem,listPath,1]
+    [If,[FileExists,listPath],[VarSet,imagesWritten,1]]
     [MemDelete,RBImageListMem]
-]
+,imagesWritten]
 
 [RoutineDef,RBStageConfig,
-    [RoutineCall,RBWritePrompt]
-    [RoutineCall,RBWritePanel]
-]
+    [VarSet,configStaged,0]
+    [VarSet,promptReady,1]
+    [VarSet,promptWritten,0]
+    [VarSet,panelWritten,0]
+    [If,rbTextMode,
+        [RoutineCall,RBWritePrompt,promptWritten]
+        [If,promptWritten==0,[VarSet,promptReady,0]]
+    ,
+        [RoutineCall,RBClearPrompt]
+    ]
+    [If,promptReady,
+        [RoutineCall,RBWritePanel,panelWritten]
+        [If,panelWritten,[VarSet,configStaged,1]]
+    ]
+,configStaged]
 
 [RoutineDef,RBSyncConfig,
+    [VarSet,configStaged,0]
     [If,rbInitializing==0,
         [RoutineCall,RBCheckSessionReady]
         [If,#rbSessionReady,
-            [RoutineCall,RBStageConfig]
+            [RoutineCall,RBStageConfig,configStaged]
+            [If,configStaged==0,[NoteBar,"Rodin Bridge could not update the panel staging file."]]
         ,
             [NoteBar,"Rodin Bridge is starting. Retry this control in a moment."]
         ]
@@ -612,7 +648,33 @@
     [If,[FileExists,conditionPath],[VarSet,conditionExported,1],[VarSet,conditionExported,0]]
 ,conditionExported]
 
+[RoutineDef,RBConfirmTaskReplacement,
+    [VarSet,replaceActive,0]
+    [VarSet,taskPath,[StrMerge,rbSessionRoot,"host/status/task.txt"]]
+    [If,[FileExists,taskPath],
+        [If,[MemGetSize,RBStatusMem],[MemDelete,RBStatusMem]]
+        [MemCreateFromFile,RBStatusMem,taskPath]
+        [VarSet,taskText,""]
+        [MemReadString,RBStatusMem,taskText,0,0,0,255]
+        [MemDelete,RBStatusMem]
+        [VarSet,replaceable,0]
+        [If,[StrFind,"status=pending",taskText]>=0,[VarSet,replaceable,1]]
+        [If,[StrFind,"status=processing",taskText]>=0,[VarSet,replaceable,1]]
+        [If,replaceable,
+            [NoteIButton,"Replace Task"]
+            [NoteIButton,"Keep Current"]
+            [VarSet,choice,[Note,"The previous task will be cancelled. Continue?"]]
+            [If,choice==1,[VarSet,replaceActive,1],[VarSet,replaceActive,-1]]
+        ]
+    ]
+,replaceActive]
+
 [RoutineDef,RBSubmit,
+    [VarSet,replaceActive,0]
+    [VarSet,conditionExported,0]
+    [VarSet,promptWritten,0]
+    [VarSet,imagesWritten,0]
+    [VarSet,panelWritten,0]
     [RoutineCall,RBCheckSessionReady]
     [If,#rbSessionReady==0,[Note,"Rodin Bridge is still starting. Retry Generate in a moment.",,3][Exit]]
     [If,rbTextMode,
@@ -620,13 +682,25 @@
     ,
         [If,rbImageCount==0,[Note,"Add at least one reference image before generating.",,3][Exit]]
     ]
+    [RoutineCall,RBConfirmTaskReplacement,replaceActive]
+    [If,replaceActive<0,[Exit]]
+    [VarSet,submitCommand,"submit"]
+    [If,replaceActive==1,[VarSet,submitCommand,"submit-replace"]]
     [If,rbConditionMode!=1,
-        [RoutineCall,RBExportCondition,#conditionExported]
+        [RoutineCall,RBExportCondition,conditionExported]
         [If,conditionExported==0,[Note,"The current SubTool could not be exported as OBJ. No task was created.",,3][Exit]]
     ]
-    [RoutineCall,RBStageConfig]
-    [RoutineCall,RBWriteImages]
-    [RoutineCall,RBRunBridge,"submit"]
+    [If,rbTextMode,
+        [RoutineCall,RBWritePrompt,promptWritten]
+        [If,promptWritten==0,[Note,"Rodin Bridge could not stage the prompt. No task was created.",,3][Exit]]
+    ,
+        [RoutineCall,RBClearPrompt]
+    ]
+    [RoutineCall,RBWriteImages,imagesWritten]
+    [If,imagesWritten==0,[Note,"Rodin Bridge could not stage the image list. No task was created.",,3][Exit]]
+    [RoutineCall,RBWritePanel,panelWritten]
+    [If,panelWritten==0,[Note,"Rodin Bridge could not stage the panel configuration. No task was created.",,3][Exit]]
+    [RoutineCall,RBRunBridge,submitCommand]
     [If,rbLaunchAvailable,[Note,"Rodin task submission started. Use Status to confirm the task SID.",,2]]
 ]
 

@@ -194,6 +194,11 @@ ZBrush Bridge 对无 SID 的有效 `send_model` 使用独立网页资产队列�
 资产写入 `runtime/incoming`、后续资产写入 `runtime/inbox`；新实现使用 ZBrush 官方可写
 插件目录和事务存储，不保留这些固定相对路径。返回 `OK` 表示文件已经完成校验并持久化
 到队列；用户点击 `Import Result` 后，ZScript 导入 OBJ、FBX 或 STL，并在成功后确认消费。
+
+为兼容网页在生成结果导入后仍携带旧 SID 的情况，若该 SID 已处于 `imported`：与该任务
+已保存结果 payload 摘要相同的提交按幂等重试处理；不同 payload 不会修改已完成任务，
+而是按无 SID 资产写入网页 inbox，并在同一数据库事务中记录去敏审计事件。未知 SID
+以及其他终态 SID 仍返回 `Fail`。
 该队列与有 SID 的生成任务结果相互独立，因此两类结果不会互相覆盖。
 
 ## 4. `fetch_task` / `fetch_task_return`
