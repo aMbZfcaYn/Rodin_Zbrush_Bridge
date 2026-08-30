@@ -206,6 +206,7 @@ fn phase_four_uses_only_the_legacy_command_baseline_and_writable_session_staging
         "IGet",
         "IGetMax",
         "IGetTitle",
+        "IExists",
         "IHide",
         "IPress",
         "ISet",
@@ -215,6 +216,8 @@ fn phase_four_uses_only_the_legacy_command_baseline_and_writable_session_staging
         "ISwitch",
         "IUpdate",
         "If",
+        "Loop",
+        "LoopExit",
         "MemCreate",
         "MemCreateFromFile",
         "MemDelete",
@@ -382,23 +385,24 @@ fn repeated_imports_bind_an_asset_unique_texture_and_verify_it_is_enabled() {
     let end = matching_bracket(&source, start).unwrap();
     let routine = &source[start..=end];
 
+    let reuse = routine.find("[Loop,textureMax+1,").unwrap();
     let import = routine.find("[IPress,\"Texture:Import\"]").unwrap();
-    let latest = routine
-        .find("[VarSet,textureMax,[IGetMax,\"Texture:Item Info\"]]")
-        .unwrap();
-    let select_palette = routine
-        .find("[ISet,\"Texture:Item Info\",textureMax]")
-        .unwrap();
     let bind_subtool = routine
-        .find("[IClick,[StrMerge,\"PopUp:\",#textureName]]")
+        .find("[IClick,[StrMerge,\"PopUp:\",#expectedTextureName]]")
         .unwrap();
 
-    assert!(import < latest && latest < select_palette && select_palette < bind_subtool);
-    assert!(routine.contains("[VarSet,textureBeforeMax,[IGetMax,\"Texture:Item Info\"]]"));
-    assert!(routine.contains("(textureMax>0)&&(textureMax>textureBeforeMax)"));
-    assert!(routine.contains("[IGetTitle,\"Texture:Item Info\"]"));
+    assert!(reuse < import && import < bind_subtool);
+    assert!(!routine.contains("textureBeforeMax"));
+    assert!(!routine.contains("textureMax>textureBeforeMax"));
+    assert!(routine.contains("[ISet,\"Texture:Item Info\",textureIndex]"));
+    assert!(routine.contains("#paletteTextureName]==[StrLength,#expectedTextureName]"));
+    assert!(routine.contains("[LoopExit]"));
+    assert!(routine.contains("[If,textureReady==0,"));
+    assert!(routine.contains("[If,textureMax>0,"));
+    assert!(routine.contains("[IPress,\"Texture:Flp V\"]"));
+    assert!(routine.contains("#importedTextureName]==[StrLength,#expectedTextureName]"));
     assert!(routine.contains("[VarSet,boundTexture,[IGetTitle,\"Tool:Texture Map:TextureMap\"]]"));
-    assert!(routine.contains("[StrLength,#boundTexture]==[StrLength,#textureName]"));
+    assert!(routine.contains("[StrLength,#boundTexture]==[StrLength,#expectedTextureName]"));
     assert!(routine.contains("[VarSet,textureApplied,1]"));
     assert!(routine.contains("[IGet,\"Tool:Texture Map:Texture On\"]!=0"));
 
@@ -411,7 +415,10 @@ fn repeated_imports_bind_an_asset_unique_texture_and_verify_it_is_enabled() {
     );
     assert!(prepared.contains("[StrFind,\"RodinTexture-\",#textureFilename]!=0"));
     assert!(prepared.contains("[StrFind,[StrFromAsc,92],#textureFilename]>=0"));
-    assert!(prepared.contains("[RoutineCall,RBApplyTexture,#texturePath,#textureApplied]"));
+    assert!(prepared.contains(
+        "[RoutineCall,RBApplyTexture,#texturePath,#expectedTextureName,#textureApplied]"
+    ));
+    assert!(prepared.contains("[VarSet,textureBaseLength,[StrLength,#textureFilename]-4]"));
     assert!(!prepared.contains("[StrMerge,importRoot,\"RodinTexture\"]"));
     assert!(!prepared.contains("textureFound"));
 }
@@ -607,10 +614,13 @@ fn obj_ack_is_guarded_by_a_conservative_mesh_probe() {
         .map(|offset| import_start + offset)
         .unwrap();
     let routine = &source[import_start..import_end];
+    assert!(routine.contains("[VarSet,beforeEdit,[IGet,\"Transform:Edit\"]]"));
     assert!(routine.contains("[VarSet,beforeArea,[GetPolyMesh3DArea]]"));
-    assert!(routine.contains("[If,beforeArea>0,"));
+    assert!(routine.contains("[If,(beforeEdit>0)&&(beforeArea>0),[VarSet,hasExistingMesh,1]]"));
     assert!(routine.contains("[VarSet,beforeToolItem,[IGet,\"Tool:Item Info\"]]"));
     assert!(routine.contains("[IPress,\"Tool:PolyMesh3D\"]"));
+    assert!(routine.contains("[VarSet,polyMeshName,[IGetTitle,\"Tool:Current Tool\"]]"));
+    assert!(routine.contains("[ISet,\"Tool:Item Info\",beforeToolItem]"));
     assert!(routine.contains("[IPress,\"Tool:SubTool:Append\"]"));
     assert!(routine.contains("[IPress,[StrMerge,\"PopUp:\",#polyMeshName]]"));
     assert!(routine.contains("[SubToolSelect,subToolCount-1]"));
@@ -619,11 +629,43 @@ fn obj_ack_is_guarded_by_a_conservative_mesh_probe() {
     assert!(!routine.contains("[VarSet,beforePoints,[Mesh3DGet,0]]"));
     assert!(!routine.contains("beforePoints"));
     assert!(routine.contains("afterPoints>0"));
+    assert!(routine.contains("appendSubTool!=beforeSubTool"));
     assert!(routine.contains("afterTool==beforeTool"));
     assert!(routine.contains("afterSubTool!=beforeSubTool"));
+    assert!(routine.contains("[RoutineCall,RBApplyImportAlignment,alignmentApplied]"));
+    let alignment_start = source.find("[RoutineDef,RBApplyImportAlignment,").unwrap();
+    let alignment_end = matching_bracket(&source, alignment_start).unwrap();
+    let alignment = &source[alignment_start..=alignment_end];
+    assert!(alignment
+        .contains("[Mesh3DGet,2,,,alignMinX,alignMinY,alignMinZ,alignMaxX,alignMaxY,alignMaxZ]"));
+    assert!(alignment.contains("Tool:Geometry:Y Position"));
+    assert!(alignment.contains("[VarSet,boundsStatus,[Mesh3DGet,2,,,"));
+    assert!(!alignment.contains("rbAlign==\""));
+    assert!(alignment.contains("[If,rbAlignId==1,"));
+    assert!(routine.contains("[If,alignmentApplied==0,[VarSet,rbImportSucceeded,0]]"));
+    let select_poly_mesh = routine.find("[IPress,\"Tool:PolyMesh3D\"]").unwrap();
+    let capture_poly_mesh = routine
+        .find("[VarSet,polyMeshName,[IGetTitle,\"Tool:Current Tool\"]]")
+        .unwrap();
+    let restore_tool = routine
+        .find("[ISet,\"Tool:Item Info\",beforeToolItem]")
+        .unwrap();
+    let append_command = routine.find("[IPress,\"Tool:SubTool:Append\"]").unwrap();
+    let choose_poly_mesh = routine
+        .find("[IPress,[StrMerge,\"PopUp:\",#polyMeshName]]")
+        .unwrap();
+    let select_appended = routine.find("[SubToolSelect,subToolCount-1]").unwrap();
     let import_command = routine.find("[IPress,\"Tool:Import\"]").unwrap();
     let first_mesh_probe = routine.find("[Mesh3DGet,0,,,afterPoints]").unwrap();
-    assert!(import_command < first_mesh_probe);
+    assert!(
+        select_poly_mesh < capture_poly_mesh
+            && capture_poly_mesh < restore_tool
+            && restore_tool < append_command
+            && append_command < choose_poly_mesh
+            && choose_poly_mesh < select_appended
+            && select_appended < import_command
+            && import_command < first_mesh_probe
+    );
     assert!(routine.contains("[RoutineCall,RBApplyPreparedTexture,importRoot,#textureApplied]"));
     assert!(routine.contains("[If,#textureApplied,[VarSet,rbImportSucceeded,1]]"));
     let ack = source

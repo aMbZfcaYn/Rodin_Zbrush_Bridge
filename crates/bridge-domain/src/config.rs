@@ -213,7 +213,7 @@ impl ConfigInput {
                 0.05,
             ),
             polygons: choice_polygon_type(self.polygons.as_deref()),
-            quality: number(self.quality.as_ref(), 18_000.0, 2_000.0, 100_000.0) as u32,
+            quality: number(self.quality.as_ref(), 18_000.0, 2_000.0, 60_000.0) as u32,
             text_to: boolean(self.text_to.as_ref(), false),
             bypass: boolean(self.bypass.as_ref(), true),
             text: self.text.as_deref().unwrap_or_default().trim().to_owned(),
@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(config.voxel_condition_weight, 1.0);
         assert_eq!(config.pcd_condition_uncertainty, 0.05);
         assert_eq!(config.polygons, PolygonType::Quad);
-        assert_eq!(config.quality, 100_000);
+        assert_eq!(config.quality, 60_000);
         assert!(!config.text_to);
         assert!(!config.bypass);
         assert_eq!(config.text, "bronze mask");
@@ -492,8 +492,8 @@ mod tests {
         for (value, expected) in [
             (1_999.0, 2_000),
             (2_000.0, 2_000),
-            (100_000.0, 100_000),
-            (100_001.0, 100_000),
+            (60_000.0, 60_000),
+            (60_001.0, 60_000),
         ] {
             let config = ConfigInput {
                 quality: Some(NumberInput::Number(value)),

@@ -306,7 +306,7 @@ SimReady 是 Omniverse 专属扩展，不是 Blender/C4D/ZBrush 通用契约，�
 | `voxel_condition_weight` | `0..1` | `1` |
 | `pcd_condition_uncertainty` | `0..0.05` | `0` |
 | `polygons` | `Quad`, `Raw` | `Raw` |
-| `quality` | `2000..100000` | `18000` |
+| `quality` | `2000..60000` | `18000` |
 | `textTo` | boolean | `false` |
 | `bypass` | boolean | `true` |
 | `text` | string | empty |
@@ -518,21 +518,26 @@ assets/import-current/
 - `fail-import` 保留同一 asset，并允许再次 `begin-import`。
 - 生成任务结果和网页直送资产具有独立所有权，但 Import Result 的优先级必须固定并写入 UI 文案。首版优先网页直送 active asset，其次当前生成结果。
 - `clear` 禁止删除网页直送 inbox。
-- OBJ 宿主导入必须在当前存在有效 PolyMesh3D 时保留当前 Tool：先记录当前 Tool/SubTool，
-  追加一个 `PolyMesh3D` 空 SubTool，再在该 SubTool 上执行 `Tool:Import`。如果当前没有有效
-  PolyMesh3D，不得执行依赖当前 Mesh3D 的前置探测，而应创建/选择新的 `PolyMesh3D` Tool
-  后直接导入。`Mesh3DGet` 只能在导入完成且已经确认当前为有效 Mesh3D 后执行，点数必须
-  通过输出变量读取。只有导入后点数大于零，且在追加分支中仍在原 Tool、SubTool 已切换到
-  追加项，才允许应用颜色贴图。
+- OBJ 宿主导入必须在当前存在有效 PolyMesh3D 且处于 Edit 模式时保留当前 Tool：先记录当前
+  Tool/SubTool，临时选择内置 `PolyMesh3D` 取得其 Tool 名称，恢复原 Tool 后追加一个空
+  `PolyMesh3D` SubTool，再在该 SubTool 上执行 `Tool:Import`。如果当前没有有效且正在编辑的
+  PolyMesh3D，不得执行依赖当前 Mesh3D 的前置探测，应创建/选择新的 `PolyMesh3D` Tool 后
+  直接导入。`Mesh3DGet` 只能在导入完成且已经确认当前为有效 Mesh3D 后执行，点数必须通过
+  输出变量读取。只有导入后点数大于零，且追加分支中仍在原 Tool、SubTool 已切换到追加项，
+  才允许应用颜色贴图。
+  导入验证成功后，`Bottom` 必须将边界盒最低 Y 对齐到 0，`Center` 必须将边界盒中心对齐到
+  原点；位置修正失败不得 ACK。
 - `texture.txt` 只包含 `none` 或 sidecar 生成的唯一颜色贴图文件名。文件名由固定前缀、
   数据库 asset ID 和受支持扩展名组成；ZScript 必须拒绝路径分隔符、父目录、异常长度、
   非固定前缀或不存在的文件。marker 缺失必须视为 sidecar/host adapter 版本不匹配并
   `fail-import`，禁止回退到跨资产复用的固定 `RodinTexture.<ext>`。不同资产不得复用同一
   Texture palette 名称。
-- 有颜色贴图时，ZScript 必须确认导入后 Texture palette 的最大索引发生增加，选中该最新
-  项并取得其实际标题，再通过该标题的唯一 `PopUp:<title>` 项把本次导入贴图绑定到当前
-  SubTool。绑定后必须通过 `Tool:Texture Map:TextureMap` 的实际贴图标题和 `Texture On`
-  开关验证绑定结果；模型或颜色贴图任一验证失败都必须发送
+- 有颜色贴图时，ZScript 必须根据 `texture.txt` 中包含 asset ID 的唯一名称，先复用当前
+  ZBrush 会话中已存在的同资产 Texture palette 项；不存在时才导入，并且只对新导入项执行
+  一次 `Flp V`。新导入项的实际标题必须匹配该唯一名称，再通过已验证存在的
+  `PopUp:<title>` 项把贴图绑定到当前 SubTool。绑定后必须通过
+  `Tool:Texture Map:TextureMap` 的实际贴图标题和 `Texture On` 开关验证结果；禁止用 palette
+  最大索引必须增长作为成功前提。模型或颜色贴图任一验证失败都必须发送
   `fail-import` 并保留资产，只有全部适用验证通过后才允许发送 `ack-import`。
 
 ## 6. 状态机

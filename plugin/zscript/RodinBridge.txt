@@ -45,6 +45,7 @@
 [VarDef,rbResolutionId,2]
 [VarDef,rbPolygons,"Raw"]
 [VarDef,rbAlign,"Bottom"]
+[VarDef,rbAlignId,1]
 [VarDef,rbConditionType,"image"]
 [VarDef,rbConditionMode,1]
 [VarDef,rbVoxelMode,"Strict"]
@@ -608,8 +609,8 @@
 [RoutineDef,RBSetAlign,
     [IEnable,"ZPlugin:Rodin Bridge:Bottom"]
     [IEnable,"ZPlugin:Rodin Bridge:Center"]
-    [If,#alignId==1,[VarSet,rbAlign,"Bottom"][IDisable,"ZPlugin:Rodin Bridge:Bottom"]]
-    [If,#alignId==0,[VarSet,rbAlign,"Center"][IDisable,"ZPlugin:Rodin Bridge:Center"]]
+    [If,#alignId==1,[VarSet,rbAlign,"Bottom"][VarSet,rbAlignId,1][IDisable,"ZPlugin:Rodin Bridge:Bottom"]]
+    [If,#alignId==0,[VarSet,rbAlign,"Center"][VarSet,rbAlignId,0][IDisable,"ZPlugin:Rodin Bridge:Center"]]
     [RoutineCall,RBSyncConfig]
 ,alignId]
 
@@ -723,37 +724,64 @@
 [RoutineDef,RBApplyTexture,
     [VarSet,textureApplied,0]
     [If,[FileExists,texturePath],
-        [VarSet,textureBeforeMax,[IGetMax,"Texture:Item Info"]]
-        [FileNameSetNext,texturePath]
-        [IPress,"Texture:Import"]
-        [IUpdate,1,1]
+        [VarSet,textureReady,0]
         [VarSet,textureMax,[IGetMax,"Texture:Item Info"]]
-        [If,(textureMax>0)&&(textureMax>textureBeforeMax),
-            [ISet,"Texture:Item Info",textureMax]
-            [VarSet,textureName,[IGetTitle,"Texture:Item Info"]]
-            [VarSet,textureLength,[StrLength,#textureName]]
-            [If,#textureLength>2,
-                [VarSet,textureLastChar,[StrExtract,#textureName,#textureLength-1,#textureLength-1]]
-                [If,[StrFind,".",#textureLastChar]==0,[VarSet,textureName,[StrExtract,#textureName,0,#textureLength-2]]]
-                [IPress,"Texture:Flp V"]
-                [IPress,"Tool:Texture Map:TextureMap"]
-                [IClick,[StrMerge,"PopUp:",#textureName]]
-                [IUpdate,1,1]
-                [VarSet,boundTexture,[IGetTitle,"Tool:Texture Map:TextureMap"]]
-                [VarSet,boundLength,[StrLength,#boundTexture]]
-                [If,boundLength>2,
-                    [VarSet,boundLastChar,[StrExtract,#boundTexture,boundLength-1,boundLength-1]]
-                    [If,[StrFind,".",#boundLastChar]==0,[VarSet,boundTexture,[StrExtract,#boundTexture,0,boundLength-2]]]
+        [Loop,textureMax+1,
+            [ISet,"Texture:Item Info",textureIndex]
+            [VarSet,paletteTextureName,[IGetTitle,"Texture:Item Info"]]
+            [VarSet,paletteTextureLength,[StrLength,#paletteTextureName]]
+            [If,paletteTextureLength>2,
+                [VarSet,paletteTextureLastChar,[StrExtract,#paletteTextureName,paletteTextureLength-1,paletteTextureLength-1]]
+                [If,[StrFind,".",#paletteTextureLastChar]==0,[VarSet,paletteTextureName,[StrExtract,#paletteTextureName,0,paletteTextureLength-2]]]
+                [If,([StrLength,#paletteTextureName]==[StrLength,#expectedTextureName])&&([StrFind,#expectedTextureName,#paletteTextureName]==0),
+                    [VarSet,textureReady,1]
+                    [LoopExit]
                 ]
-                [If,([StrLength,#boundTexture]==[StrLength,#textureName])&&([StrFind,#textureName,#boundTexture]==0),
-                    [If,[IGet,"Tool:Texture Map:Texture On"]==0,[IPress,"Tool:Texture Map:Texture On"]]
-                    [IUpdate,1,1]
-                    [If,[IGet,"Tool:Texture Map:Texture On"]!=0,[VarSet,textureApplied,1]]
+            ]
+        ,textureIndex]
+        [If,textureReady==0,
+            [FileNameSetNext,texturePath]
+            [IPress,"Texture:Import"]
+            [IUpdate,1,1]
+            [VarSet,textureMax,[IGetMax,"Texture:Item Info"]]
+            [If,textureMax>0,
+                [ISet,"Texture:Item Info",textureMax]
+                [VarSet,importedTextureName,[IGetTitle,"Texture:Item Info"]]
+                [VarSet,importedTextureLength,[StrLength,#importedTextureName]]
+                [If,importedTextureLength>2,
+                    [VarSet,importedTextureLastChar,[StrExtract,#importedTextureName,importedTextureLength-1,importedTextureLength-1]]
+                    [If,[StrFind,".",#importedTextureLastChar]==0,[VarSet,importedTextureName,[StrExtract,#importedTextureName,0,importedTextureLength-2]]]
+                    [If,([StrLength,#importedTextureName]==[StrLength,#expectedTextureName])&&([StrFind,#expectedTextureName,#importedTextureName]==0),
+                        [IPress,"Texture:Flp V"]
+                        [VarSet,textureReady,1]
+                    ]
                 ]
             ]
         ]
+        [If,textureReady,
+            [VarSet,textureReady,0]
+            [IPress,"Tool:Texture Map:TextureMap"]
+            [If,[IExists,[StrMerge,"PopUp:",#expectedTextureName]],
+                [IClick,[StrMerge,"PopUp:",#expectedTextureName]]
+                [VarSet,textureReady,1]
+            ]
+        ]
+        [If,textureReady,
+            [IUpdate,1,1]
+            [VarSet,boundTexture,[IGetTitle,"Tool:Texture Map:TextureMap"]]
+            [VarSet,boundLength,[StrLength,#boundTexture]]
+            [If,boundLength>2,
+                [VarSet,boundLastChar,[StrExtract,#boundTexture,boundLength-1,boundLength-1]]
+                [If,[StrFind,".",#boundLastChar]==0,[VarSet,boundTexture,[StrExtract,#boundTexture,0,boundLength-2]]]
+            ]
+            [If,([StrLength,#boundTexture]==[StrLength,#expectedTextureName])&&([StrFind,#expectedTextureName,#boundTexture]==0),
+                [If,[IGet,"Tool:Texture Map:Texture On"]==0,[IPress,"Tool:Texture Map:Texture On"]]
+                [IUpdate,1,1]
+                [If,[IGet,"Tool:Texture Map:Texture On"]!=0,[VarSet,textureApplied,1]]
+            ]
+        ]
     ]
-,texturePath,textureApplied]
+,texturePath,expectedTextureName,textureApplied]
 
 [RoutineDef,RBApplyPreparedTexture,
     [VarSet,textureApplied,0]
@@ -776,7 +804,9 @@
             [If,[StrFind,":",#textureFilename]>=0,[VarSet,textureValid,0]]
             [If,#textureValid,
                 [VarSet,texturePath,[StrMerge,importRoot,#textureFilename]]
-                [If,[FileExists,#texturePath],[RoutineCall,RBApplyTexture,#texturePath,#textureApplied]]
+                [VarSet,textureBaseLength,[StrLength,#textureFilename]-4]
+                [VarSet,expectedTextureName,[StrExtract,#textureFilename,0,textureBaseLength-1]]
+                [If,[FileExists,#texturePath],[RoutineCall,RBApplyTexture,#texturePath,#expectedTextureName,#textureApplied]]
             ]
         ]
     ]
@@ -787,8 +817,11 @@
     [VarSet,modelPath,[StrMerge,importRoot,"RodinResult.obj"]]
     [If,[FileExists,modelPath],
         [VarSet,beforeTool,[ToolGetActiveIndex]]
+        [VarSet,beforeEdit,[IGet,"Transform:Edit"]]
         [VarSet,beforeArea,[GetPolyMesh3DArea]]
-        [If,beforeArea>0,
+        [VarSet,hasExistingMesh,0]
+        [If,(beforeEdit>0)&&(beforeArea>0),[VarSet,hasExistingMesh,1]]
+        [If,hasExistingMesh,
             [VarSet,beforeToolItem,[IGet,"Tool:Item Info"]]
             [VarSet,beforeSubTool,[SubToolGetID]]
             [IPress,"Tool:PolyMesh3D"]
@@ -829,8 +862,44 @@
                 [If,#textureApplied,[VarSet,rbImportSucceeded,1]]
             ]
         ]
+        [If,rbImportSucceeded,
+            [VarSet,alignmentApplied,0]
+            [RoutineCall,RBApplyImportAlignment,alignmentApplied]
+            [If,alignmentApplied==0,[VarSet,rbImportSucceeded,0]]
+        ]
     ]
 ,importRoot]
+
+[RoutineDef,RBApplyImportAlignment,
+    [VarSet,alignmentApplied,0]
+    [VarSet,alignMinX,0]
+    [VarSet,alignMinY,0]
+    [VarSet,alignMinZ,0]
+    [VarSet,alignMaxX,0]
+    [VarSet,alignMaxY,0]
+    [VarSet,alignMaxZ,0]
+    [VarSet,boundsStatus,[Mesh3DGet,2,,,alignMinX,alignMinY,alignMinZ,alignMaxX,alignMaxY,alignMaxZ]]
+    [If,boundsStatus==0,
+        [VarSet,currentX,[IGet,"Tool:Geometry:X Position"]]
+        [VarSet,currentY,[IGet,"Tool:Geometry:Y Position"]]
+        [VarSet,currentZ,[IGet,"Tool:Geometry:Z Position"]]
+        [If,rbAlignId==1,
+            [VarSet,targetY,(currentY-alignMinY)]
+            [ISet,"Tool:Geometry:Y Position",targetY]
+            [IUpdate,1,1]
+            [If,[IGet,"Tool:Geometry:Y Position"]==targetY,[VarSet,alignmentApplied,1]]
+        ,
+            [VarSet,targetX,(currentX-((alignMinX+alignMaxX)/2))]
+            [VarSet,targetY,(currentY-((alignMinY+alignMaxY)/2))]
+            [VarSet,targetZ,(currentZ-((alignMinZ+alignMaxZ)/2))]
+            [ISet,"Tool:Geometry:X Position",targetX]
+            [ISet,"Tool:Geometry:Y Position",targetY]
+            [ISet,"Tool:Geometry:Z Position",targetZ]
+            [IUpdate,1,1]
+            [If,([IGet,"Tool:Geometry:X Position"]==targetX)&&([IGet,"Tool:Geometry:Y Position"]==targetY)&&([IGet,"Tool:Geometry:Z Position"]==targetZ),[VarSet,alignmentApplied,1]]
+        ]
+    ]
+,alignmentApplied]
 
 [RoutineDef,RBImportResult,
     [VarSet,statusRoot,[StrMerge,rbSessionRoot,"host/status/"]]
@@ -914,7 +983,7 @@
 [IButton,"ZPlugin:Rodin Bridge:OUTPUT","",,1,1]
 [IButton,"ZPlugin:Rodin Bridge:Quad","Generate quad topology",[RoutineCall,RBSetPolygons,1],,.5]
 [IButton,"ZPlugin:Rodin Bridge:Raw","Generate raw topology",[RoutineCall,RBSetPolygons,0],,.5]
-[ISlider,"ZPlugin:Rodin Bridge:Polygon Count",18000,1000,2000,100000,"Requested polygon count",[RoutineCall,RBSyncConfig],,1]
+[ISlider,"ZPlugin:Rodin Bridge:Polygon Count",18000,1000,2000,60000,"Requested polygon count",[RoutineCall,RBSyncConfig],,1]
 [IButton,"ZPlugin:Rodin Bridge:PBR","Generate PBR texture files",[RoutineCall,RBSetMaterial,1],,.5]
 [IButton,"ZPlugin:Rodin Bridge:Shaded","Generate a shaded color texture",[RoutineCall,RBSetMaterial,0],,.5]
 [IButton,"ZPlugin:Rodin Bridge:1K","Use 1K textures",[RoutineCall,RBSetResolution,1],,.33]
