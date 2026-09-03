@@ -1,0 +1,110 @@
+name: Build macOS development package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.98.0"
+
+jobs:
+  build-slices:
+    name: Build ${{ matrix.arch }} slice
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+          rustup target add "${{ matrix.target }}"
+
+      - name: Record build environment
+        run: |
+          uname -a
+          rustc -vV
+          cargo -vV
+          xcodebuild -version
+          rustc --print=deployment-target --target "${{ matrix.target }}"
+
+      - name: Check formatting
+        if: matrix.arch == 'arm64'
+        run: cargo fmt --all --check
+
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets --target "${{ matrix.target }}" -- -D warnings
+
+      - name: Run native tests
+        run: cargo test --locked --workspace --target "${{ matrix.target }}"
+
+      - name: Build release slice
+        run: cargo build --locked --release --target "${{ matrix.target }}" --bin rodin-bridge
+
+      - name: Stage release slice
+        run: |
+          mkdir -p "artifacts/${{ matrix.arch }}"
+          cp "target/${{ matrix.target }}/release/rodin-bridge" \
+            "artifacts/${{ matrix.arch }}/rodin-bridge-${{ matrix.arch }}"
+          chmod 755 "artifacts/${{ matrix.arch }}/rodin-bridge-${{ matrix.arch }}"
+          file "artifacts/${{ matrix.arch }}/rodin-bridge-${{ matrix.arch }}"
+
+      - name: Upload release slice
+        uses: actions/upload-artifact@v4
+        with:
+          name: rodin-bridge-${{ matrix.arch }}
+          path: artifacts/${{ matrix.arch }}/rodin-bridge-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 14
+
+  package:
+    name: Assemble universal2 development package
+    needs: build-slices
+    runs-on: macos-15
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download release slices
+        uses: actions/download-artifact@v4
+        with:
+          pattern: rodin-bridge-*
+          path: artifacts/slices
+          merge-multiple: true
+
+      - name: Assemble package
+        run: |
+          chmod +x packaging/macos/build-dev-package.sh
+          packaging/macos/build-dev-package.sh \
+            artifacts/slices/rodin-bridge-arm64 \
+            artifacts/slices/rodin-bridge-x86_64 \
+            plugin/zscript/RodinBridge.zsc \
+            artifacts/output
+
+      - name: Upload macOS development package
+        uses: actions/upload-artifact@v4
+        with:
+          name: RodinBridge-macOS-dev-${{ github.sha }}
+          path: |
+            artifacts/output/RodinBridge-macOS-dev.zip
+            artifacts/output/SHA256SUMS.txt
+            artifacts/output/build-info.txt
+          if-no-files-found: error
+          retention-days: 14
