@@ -40,7 +40,7 @@ rm -rf "$package_root"
 mkdir -p "$package_root/RodinBridgeData/bin"
 
 lipo -create "$arm64_slice" "$x86_64_slice" -output "$sidecar"
-lipo -verify_arch arm64 x86_64 "$sidecar"
+lipo "$sidecar" -verify_arch arm64 x86_64
 chmod 755 "$sidecar"
 cp "$zscript" "$package_root/RodinBridge.zsc"
 
@@ -68,7 +68,7 @@ if [[ ! -x "$extracted_sidecar" ]]; then
   echo "archive did not preserve the sidecar executable bit" >&2
   exit 1
 fi
-lipo -verify_arch arm64 x86_64 "$extracted_sidecar"
+lipo "$extracted_sidecar" -verify_arch arm64 x86_64
 codesign --verify --strict --verbose=2 "$extracted_sidecar"
 
 (
