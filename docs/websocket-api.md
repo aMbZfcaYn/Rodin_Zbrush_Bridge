@@ -303,9 +303,17 @@ ZBrush Bridge 对无 SID 的有效 `send_model` 使用独立网页资产队列�
 | `mode` | `"Fast" \| "Default" \| "Detail" \| "Smooth" \| "Brilliant"` | 生成模式 |
 | `brilliant_mode` | `string` | Gen-2.5 的 thinking effort；仅对应版本返回 |
 
-ZBrush Bridge 会把旧版扁平提交字段和新版嵌套 `config` 统一为上述结构。数值范围为：
-`quality` 2000-60000、`voxel_condition_weight` 0-1、
-`pcd_condition_uncertainty` 0-0.05；超出范围时取最近边界。支持的 ZBrush 结果模型格式为
+ZBrush Bridge 会把旧版扁平提交字段和新版嵌套 `config` 统一为上述结构。`quality`
+表示目标面数，`Raw` 对应三角面，允许范围按模型代际和拓扑确定：
+
+| 模型代际 | `Raw` | `Quad` |
+| --- | ---: | ---: |
+| Gen 1.5 | 1000-200000 | 1000-100000 |
+| Gen 2 | 1000-1000000 | 1000-1000000 |
+| Gen 2.5 | 1000-1000000 | 1000-200000 |
+
+其他数值范围为：`voxel_condition_weight` 0-1、`pcd_condition_uncertainty` 0-0.05；
+超出范围时取最近边界。支持的 ZBrush 结果模型格式为
 `obj`、`fbx`、`stl`。Gen-1.5 Speedy 固定为 1K；Gen-2 不接受 1K；Gen-2.5
 固定为 4K，并且只有 Gen-2.5 输出 `brilliant_mode`。
 

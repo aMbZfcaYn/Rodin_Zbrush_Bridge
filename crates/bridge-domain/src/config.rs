@@ -190,12 +190,25 @@ impl ConfigInput {
         }
 
         let brilliant_mode = if mode == GenerationMode::Brilliant
-            && (version == Some(GenerationVersion::TwoFive) || self.brilliant_mode.is_some())
-        {
+            && match version {
+                Some(GenerationVersion::TwoFive) => true,
+                Some(GenerationVersion::One | GenerationVersion::Two) => false,
+                None => self.brilliant_mode.is_some(),
+            } {
             Some(choice_brilliant_mode(self.brilliant_mode.as_deref()))
         } else {
             None
         };
+        let polygons = choice_polygon_type(self.polygons.as_deref());
+        let quality_version = version.unwrap_or_else(|| {
+            if brilliant_mode.is_some() {
+                GenerationVersion::TwoFive
+            } else if mode == GenerationMode::Brilliant {
+                GenerationVersion::Two
+            } else {
+                GenerationVersion::One
+            }
+        });
 
         TaskConfig {
             generation_type: choice_generation_type(self.generation_type.as_deref()),
@@ -212,8 +225,13 @@ impl ConfigInput {
                 0.0,
                 0.05,
             ),
-            polygons: choice_polygon_type(self.polygons.as_deref()),
-            quality: number(self.quality.as_ref(), 18_000.0, 2_000.0, 60_000.0) as u32,
+            polygons,
+            quality: number(
+                self.quality.as_ref(),
+                18_000.0,
+                1_000.0,
+                quality_maximum(quality_version, polygons),
+            ) as u32,
             text_to: boolean(self.text_to.as_ref(), false),
             bypass: boolean(self.bypass.as_ref(), true),
             text: self.text.as_deref().unwrap_or_default().trim().to_owned(),
@@ -331,6 +349,16 @@ fn choice_polygon_type(value: Option<&str>) -> PolygonType {
     }
 }
 
+const fn quality_maximum(version: GenerationVersion, polygons: PolygonType) -> f64 {
+    match (version, polygons) {
+        (GenerationVersion::One, PolygonType::Quad) => 100_000.0,
+        (GenerationVersion::One, PolygonType::Raw)
+        | (GenerationVersion::TwoFive, PolygonType::Quad) => 200_000.0,
+        (GenerationVersion::Two, PolygonType::Quad | PolygonType::Raw)
+        | (GenerationVersion::TwoFive, PolygonType::Raw) => 1_000_000.0,
+    }
+}
+
 fn choice_mode(value: Option<&str>) -> GenerationMode {
     match value.map(str::trim) {
         Some("Fast") => GenerationMode::Fast,
@@ -392,7 +420,7 @@ mod tests {
         assert_eq!(config.voxel_condition_weight, 1.0);
         assert_eq!(config.pcd_condition_uncertainty, 0.05);
         assert_eq!(config.polygons, PolygonType::Quad);
-        assert_eq!(config.quality, 60_000);
+        assert_eq!(config.quality, 100_000);
         assert!(!config.text_to);
         assert!(!config.bypass);
         assert_eq!(config.text, "bronze mask");
@@ -434,6 +462,7 @@ mod tests {
             version: Some("gen-2".into()),
             mode: Some("Detail".into()),
             resolution: Some("1K".into()),
+            brilliant_mode: Some("gen-2.5-high".into()),
             ..ConfigInput::default()
         }
         .normalize();
@@ -490,13 +519,66 @@ mod tests {
             assert!(config.height.is_finite());
         }
         for (value, expected) in [
-            (1_999.0, 2_000),
-            (2_000.0, 2_000),
-            (60_000.0, 60_000),
-            (60_001.0, 60_000),
+            (999.0, 1_000),
+            (1_000.0, 1_000),
+            (1_000_000.0, 1_000_000),
+            (1_000_001.0, 1_000_000),
         ] {
             let config = ConfigInput {
                 quality: Some(NumberInput::Number(value)),
+                ..ConfigInput::default()
+            }
+            .normalize();
+            assert_eq!(config.quality, expected);
+        }
+    }
+
+    #[test]
+    fn quality_ranges_follow_generation_and_topology() {
+        for (version, polygons, maximum) in [
+            ("gen-1.5", "Raw", 200_000),
+            ("gen-1.5", "Quad", 100_000),
+            ("gen-2", "Raw", 1_000_000),
+            ("gen-2", "Quad", 1_000_000),
+            ("gen-2.5", "Raw", 1_000_000),
+            ("gen-2.5", "Quad", 200_000),
+        ] {
+            for (quality, expected) in [
+                (999.0, 1_000),
+                (1_000.0, 1_000),
+                (f64::from(maximum), maximum),
+                (f64::from(maximum + 1), maximum),
+            ] {
+                let config = ConfigInput {
+                    version: Some(version.into()),
+                    polygons: Some(polygons.into()),
+                    quality: Some(NumberInput::Number(quality)),
+                    ..ConfigInput::default()
+                }
+                .normalize();
+                assert_eq!(config.quality, expected, "{version} {polygons} {quality}");
+            }
+        }
+    }
+
+    #[test]
+    fn serialized_configs_infer_quality_generation_without_private_version() {
+        for (mode, brilliant_mode, polygons, quality, expected) in [
+            ("Fast", None, "Quad", 100_001.0, 100_000),
+            ("Brilliant", None, "Quad", 1_000_000.0, 1_000_000),
+            (
+                "Brilliant",
+                Some("gen-2.5-medium"),
+                "Quad",
+                200_001.0,
+                200_000,
+            ),
+        ] {
+            let config = ConfigInput {
+                mode: Some(mode.into()),
+                brilliant_mode: brilliant_mode.map(str::to_owned),
+                polygons: Some(polygons.into()),
+                quality: Some(NumberInput::Number(quality)),
                 ..ConfigInput::default()
             }
             .normalize();

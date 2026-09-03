@@ -89,6 +89,15 @@ foreach ($required in $contract.task_payload.required) {
 foreach ($required in $contract.task_config.bridge_normalized_required) {
     Assert-True ($task.config.ContainsKey($required)) "Task config is missing required field: $required"
 }
+$qualityRanges = $contract.task_config.quality_ranges
+Assert-True ($qualityRanges.minimum -eq 1000) "Quality minimum drifted"
+Assert-True ($qualityRanges.raw_semantics -eq "triangle_faces") "Raw topology semantics drifted"
+Assert-True ($qualityRanges.by_generation["gen-1.5"].Raw -eq 200000) "Gen 1.5 Raw quality maximum drifted"
+Assert-True ($qualityRanges.by_generation["gen-1.5"].Quad -eq 100000) "Gen 1.5 Quad quality maximum drifted"
+Assert-True ($qualityRanges.by_generation["gen-2"].Raw -eq 1000000) "Gen 2 Raw quality maximum drifted"
+Assert-True ($qualityRanges.by_generation["gen-2"].Quad -eq 1000000) "Gen 2 Quad quality maximum drifted"
+Assert-True ($qualityRanges.by_generation["gen-2.5"].Raw -eq 1000000) "Gen 2.5 Raw quality maximum drifted"
+Assert-True ($qualityRanges.by_generation["gen-2.5"].Quad -eq 200000) "Gen 2.5 Quad quality maximum drifted"
 
 $liveness = Read-Fixture (Join-Path $fixtureRoot "flows/03-liveness.json")
 $livenessMessages = @($liveness.messages | ForEach-Object { $_.message })

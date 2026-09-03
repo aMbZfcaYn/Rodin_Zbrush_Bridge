@@ -306,7 +306,7 @@ SimReady 是 Omniverse 专属扩展，不是 Blender/C4D/ZBrush 通用契约，�
 | `voxel_condition_weight` | `0..1` | `1` |
 | `pcd_condition_uncertainty` | `0..0.05` | `0` |
 | `polygons` | `Quad`, `Raw` | `Raw` |
-| `quality` | `2000..60000` | `18000` |
+| `quality` | 按模型代际和拓扑，见下表 | `18000` |
 | `textTo` | boolean | `false` |
 | `bypass` | boolean | `true` |
 | `text` | string | empty |
@@ -315,6 +315,14 @@ SimReady 是 Omniverse 专属扩展，不是 Blender/C4D/ZBrush 通用契约，�
 | `model` | baseline `obj`; capability-gated `fbx`, `stl` | `obj` |
 
 版本约束：
+
+- `Raw` 对应三角面；`quality` 范围如下，数值超界时 clamp 到对应最近边界：
+
+  | 模型代际 | `Raw` | `Quad` |
+  | --- | ---: | ---: |
+  | Gen 1.5 | `1000..200000` | `1000..100000` |
+  | Gen 2 | `1000..1000000` | `1000..1000000` |
+  | Gen 2.5 | `1000..1000000` | `1000..200000` |
 
 - Gen 1.5 Fast 强制 1K；其他 Gen 1.5 mode 不允许 1K 时按既定规则提升。
 - Gen 2 使用 Brilliant，1K 提升到 2K。
@@ -519,12 +527,14 @@ assets/import-current/
 - 生成任务结果和网页直送资产具有独立所有权，但 Import Result 的优先级必须固定并写入 UI 文案。首版优先网页直送 active asset，其次当前生成结果。
 - `clear` 禁止删除网页直送 inbox。
 - OBJ 宿主导入必须在当前存在有效 PolyMesh3D 且处于 Edit 模式时保留当前 Tool：先记录当前
-  Tool/SubTool，临时选择内置 `PolyMesh3D` 取得其 Tool 名称，恢复原 Tool 后追加一个空
-  `PolyMesh3D` SubTool，再在该 SubTool 上执行 `Tool:Import`。如果当前没有有效且正在编辑的
-  PolyMesh3D，不得执行依赖当前 Mesh3D 的前置探测，应创建/选择新的 `PolyMesh3D` Tool 后
-  直接导入。`Mesh3DGet` 只能在导入完成且已经确认当前为有效 Mesh3D 后执行，点数必须通过
-  输出变量读取。只有导入后点数大于零，且追加分支中仍在原 Tool、SubTool 已切换到追加项，
-  才允许应用颜色贴图。
+  Tool/SubTool，临时选择内置 `PolyMesh3D` 取得其 Tool index 和名称。若当前 Tool 已经是该
+  内置 `PolyMesh3D`，则直接 Duplicate 当前 SubTool；否则恢复原 Tool 后追加一个空
+  `PolyMesh3D` SubTool。两种分支都必须在目标 SubTool 上执行 `Tool:Import`，并在动态
+  `PopUp:<tool name>` 不存在时取消导入，禁止调用不存在的接口项。如果当前没有有效且正在
+  编辑的 PolyMesh3D，不得执行依赖当前 Mesh3D 的前置探测，应创建/选择新的 `PolyMesh3D`
+  Tool 后直接导入。`Mesh3DGet` 只能在导入完成且已经确认当前为有效 Mesh3D 后执行，点数
+  必须通过输出变量读取。只有导入后点数大于零，且追加分支中仍在原 Tool、SubTool 已切换
+  到追加项，才允许应用颜色贴图。
   导入验证成功后，`Bottom` 必须将边界盒最低 Y 对齐到 0，`Center` 必须将边界盒中心对齐到
   原点；位置修正失败不得 ACK。
 - `texture.txt` 只包含 `none` 或 sidecar 生成的唯一颜色贴图文件名。文件名由固定前缀、

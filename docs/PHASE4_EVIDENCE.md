@@ -127,3 +127,19 @@ Python、timer 和安装目录 runtime 写入。host 单测覆盖旧 ZScript 尾
 - 未新增第三方包；`bridge-service` 直接复用 workspace 已锁定的 `base64`、`md-5` 和
   本地 `bridge-domain`。
 - SQLite schema 保持版本 3；task payload 的既有不可变持久化用于 Retry。
+
+## 6. 2026-09-02 面数范围修订
+
+- `Raw` 按三角面处理；面数下限统一为 1000，上限按 Gen 1.5/2/2.5 与 `Raw`/`Quad`
+  组合执行协议矩阵。
+- ZScript 使用 ZBrush 2022 基线命令 `ISetMin`/`ISetMax` 动态调整同一个面数滑块；切换到
+  更小范围时先 clamp 当前值，再更新 host staging。
+- `bridge-domain` 对手工改写或旧 staging 独立执行同一范围归一化。公开 task config 不新增
+  代际字段；快照复核通过 `mode` 与仅 Gen 2.5 存在的 `brilliant_mode` 恢复代际语义。
+- `cargo fmt --check`、`cargo clippy --workspace --all-targets -- -D warnings` 和
+  `cargo test --workspace` 均通过；workspace 共 107 项测试通过。真实 loopback observer
+  确认 Gen 2 Quad 的 1000000 边界未被旧上限截断，且 Gen 2 不输出 `brilliant_mode`。
+- `pwsh -NoProfile -File protocol-fixtures/validate.ps1` 通过，11 个 JSON fixture 有效且六种
+  面数范围逐项匹配契约。
+- 本次未在真实 ZBrush 中编译或加载修改后的 ZScript；六种组合的可视范围、切换夹紧和
+  staging 值仍需实机复测，不能由静态测试替代。

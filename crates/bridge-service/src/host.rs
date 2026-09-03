@@ -512,6 +512,47 @@ mod tests {
     }
 
     #[test]
+    fn panel_quality_ranges_survive_wire_validation() {
+        for (version, mode, brilliant_mode, polygons, quality, expected) in [
+            ("gen-1.5", "Fast", None, "Raw", 200_001.0, 200_000),
+            ("gen-1.5", "Fast", None, "Quad", 100_001.0, 100_000),
+            ("gen-2", "Brilliant", None, "Raw", 1_000_000.0, 1_000_000),
+            ("gen-2", "Brilliant", None, "Quad", 1_000_000.0, 1_000_000),
+            (
+                "gen-2.5",
+                "Brilliant",
+                Some("gen-2.5-medium"),
+                "Raw",
+                1_000_000.0,
+                1_000_000,
+            ),
+            (
+                "gen-2.5",
+                "Brilliant",
+                Some("gen-2.5-medium"),
+                "Quad",
+                200_001.0,
+                200_000,
+            ),
+        ] {
+            let config = ConfigInput {
+                version: Some(version.into()),
+                mode: Some(mode.into()),
+                brilliant_mode: brilliant_mode.map(str::to_owned),
+                polygons: Some(polygons.into()),
+                quality: Some(NumberInput::Number(quality)),
+                ..ConfigInput::default()
+            }
+            .normalize();
+            assert_eq!(config.quality, expected);
+
+            let wire = config_value(&config);
+            let validated = panel_from_wire(&wire, "image").expect("valid serialized panel");
+            assert_eq!(validated.config, config, "{version} {polygons}");
+        }
+    }
+
+    #[test]
     fn image_task_matches_the_c4d_business_shape_and_limits_images() {
         let root = TestRoot::new("image");
         write_panel(&root.0, "");

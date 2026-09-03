@@ -210,6 +210,8 @@ fn phase_four_uses_only_the_legacy_command_baseline_and_writable_session_staging
         "IHide",
         "IPress",
         "ISet",
+        "ISetMax",
+        "ISetMin",
         "IShow",
         "ISlider",
         "ISubPalette",
@@ -372,6 +374,9 @@ fn phase_four_uses_only_the_legacy_command_baseline_and_writable_session_staging
     let clear_start = source.find("[RoutineDef,RBClearImages,").unwrap();
     let clear_end = matching_bracket(&source, clear_start).unwrap();
     let clear = &source[clear_start..=clear_end];
+    assert!(clear.contains("[VarSet,imagesWritten,0]"));
+    assert!(clear.contains("[RoutineCall,RBWriteImages,imagesWritten]"));
+    assert!(!source.contains("[RoutineCall,RBWriteImages]"));
     assert!(clear.contains("host/request/preview.txt"));
     assert!(clear.contains("host/status/preview.png"));
     assert!(clear.contains("[If,[FileExists,previewPath],[FileDelete,previewPath]]"));
@@ -457,6 +462,43 @@ fn startup_and_staging_wait_for_the_sidecar_session_directory() {
             "{routine_name} must not stage before the sidecar creates host/request"
         );
         assert!(routine.contains("#rbSessionReady"));
+    }
+}
+
+#[test]
+fn polygon_count_range_tracks_generation_and_topology() {
+    let source = source();
+    assert!(
+        source.contains("[ISlider,\"ZPlugin:Rodin Bridge:Polygon Count\",18000,1000,1000,1000000")
+    );
+
+    let refresh_start = source.find("[RoutineDef,RBRefreshPolygonRange,").unwrap();
+    let refresh_end = matching_bracket(&source, refresh_start).unwrap();
+    let refresh = &source[refresh_start..=refresh_end];
+    for expected in [
+        "[VarSet,polygonMax,1000000]",
+        "[If,rbGenerationVersionId==1,[VarSet,polygonMax,200000]]",
+        "[If,(rbGenerationVersionId==1)&&(rbPolygonId==1),[VarSet,polygonMax,100000]]",
+        "[If,(rbGenerationVersionId==3)&&(rbPolygonId==1),[VarSet,polygonMax,200000]]",
+        "[ISetMin,\"ZPlugin:Rodin Bridge:Polygon Count\",1000]",
+        "[ISetMax,\"ZPlugin:Rodin Bridge:Polygon Count\",polygonMax]",
+        "[If,polygonValue<1000,[ISet,\"ZPlugin:Rodin Bridge:Polygon Count\",1000]]",
+        "[If,polygonValue>polygonMax,[ISet,\"ZPlugin:Rodin Bridge:Polygon Count\",polygonMax]]",
+    ] {
+        assert!(
+            refresh.contains(expected),
+            "missing polygon range rule: {expected}"
+        );
+    }
+
+    for setter in ["RBSetGenerationVersion", "RBSetPolygons"] {
+        let marker = format!("[RoutineDef,{setter},");
+        let start = source.find(&marker).unwrap();
+        let end = matching_bracket(&source, start).unwrap();
+        let routine = &source[start..=end];
+        let refresh = routine.find("[RoutineCall,RBRefreshPolygonRange]").unwrap();
+        let sync = routine.find("[RoutineCall,RBSyncConfig]").unwrap();
+        assert!(refresh < sync, "{setter} must clamp before staging");
     }
 }
 
@@ -618,11 +660,17 @@ fn obj_ack_is_guarded_by_a_conservative_mesh_probe() {
     assert!(routine.contains("[VarSet,beforeArea,[GetPolyMesh3DArea]]"));
     assert!(routine.contains("[If,(beforeEdit>0)&&(beforeArea>0),[VarSet,hasExistingMesh,1]]"));
     assert!(routine.contains("[VarSet,beforeToolItem,[IGet,\"Tool:Item Info\"]]"));
+    assert!(routine.contains("[VarSet,polyMeshTool,[ToolGetActiveIndex]]"));
+    assert!(routine.contains("[If,polyMeshTool==beforeTool,"));
+    assert!(routine.contains("[IPress,\"Tool:SubTool:Duplicate\"]"));
+    assert!(routine.contains("[VarSet,appendReady,0]"));
     assert!(routine.contains("[IPress,\"Tool:PolyMesh3D\"]"));
     assert!(routine.contains("[VarSet,polyMeshName,[IGetTitle,\"Tool:Current Tool\"]]"));
     assert!(routine.contains("[ISet,\"Tool:Item Info\",beforeToolItem]"));
     assert!(routine.contains("[IPress,\"Tool:SubTool:Append\"]"));
+    assert!(routine.contains("[If,[IExists,[StrMerge,\"PopUp:\",#polyMeshName]],"));
     assert!(routine.contains("[IPress,[StrMerge,\"PopUp:\",#polyMeshName]]"));
+    assert!(routine.contains("[If,appendReady,"));
     assert!(routine.contains("[SubToolSelect,subToolCount-1]"));
     assert!(routine.contains("[IPress,\"Tool:Import\"]"));
     assert!(routine.contains("[Mesh3DGet,0,,,afterPoints]"));

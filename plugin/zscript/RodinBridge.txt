@@ -44,6 +44,7 @@
 [VarDef,rbResolution,"2K"]
 [VarDef,rbResolutionId,2]
 [VarDef,rbPolygons,"Raw"]
+[VarDef,rbPolygonId,0]
 [VarDef,rbAlign,"Bottom"]
 [VarDef,rbAlignId,1]
 [VarDef,rbConditionType,"image"]
@@ -372,6 +373,7 @@
 ]
 
 [RoutineDef,RBClearImages,
+    [VarSet,imagesWritten,0]
     [VarSet,rbImageCount,0]
     [VarSet,rbSelectedImage,1]
     [VarSet,rbImage1,""]
@@ -392,7 +394,8 @@
         [VarSet,previewOutput,[StrMerge,rbSessionRoot,"host/status/preview.png"]]
         [If,[FileExists,previewPath],[FileDelete,previewPath]]
         [If,[FileExists,previewOutput],[FileDelete,previewOutput]]
-        [RoutineCall,RBWriteImages]
+        [RoutineCall,RBWriteImages,imagesWritten]
+        [If,imagesWritten==0,[NoteBar,"Rodin Bridge could not clear the staged image list."]]
     ]
 ]
 
@@ -541,6 +544,18 @@
     ]
 ]
 
+[RoutineDef,RBRefreshPolygonRange,
+    [VarSet,polygonMax,1000000]
+    [If,rbGenerationVersionId==1,[VarSet,polygonMax,200000]]
+    [If,(rbGenerationVersionId==1)&&(rbPolygonId==1),[VarSet,polygonMax,100000]]
+    [If,(rbGenerationVersionId==3)&&(rbPolygonId==1),[VarSet,polygonMax,200000]]
+    [ISetMin,"ZPlugin:Rodin Bridge:Polygon Count",1000]
+    [ISetMax,"ZPlugin:Rodin Bridge:Polygon Count",polygonMax]
+    [VarSet,polygonValue,[IGet,"ZPlugin:Rodin Bridge:Polygon Count"]]
+    [If,polygonValue<1000,[ISet,"ZPlugin:Rodin Bridge:Polygon Count",1000]]
+    [If,polygonValue>polygonMax,[ISet,"ZPlugin:Rodin Bridge:Polygon Count",polygonMax]]
+]
+
 [RoutineDef,RBSetGenerationVersion,
     [IEnable,"ZPlugin:Rodin Bridge:Gen 1.5"]
     [IEnable,"ZPlugin:Rodin Bridge:Gen 2"]
@@ -549,6 +564,7 @@
     [If,#generationVersion==2,[VarSet,rbGenerationVersion,"two"][VarSet,rbGenerationVersionId,2][IDisable,"ZPlugin:Rodin Bridge:Gen 2"]]
     [If,#generationVersion==3,[VarSet,rbGenerationVersion,"twofive"][VarSet,rbGenerationVersionId,3][IDisable,"ZPlugin:Rodin Bridge:Gen 2.5"]]
     [RoutineCall,RBRefreshVersionUI]
+    [RoutineCall,RBRefreshPolygonRange]
     [RoutineCall,RBSyncConfig]
 ,generationVersion]
 
@@ -601,8 +617,9 @@
 [RoutineDef,RBSetPolygons,
     [IEnable,"ZPlugin:Rodin Bridge:Quad"]
     [IEnable,"ZPlugin:Rodin Bridge:Raw"]
-    [If,#polygonId==1,[VarSet,rbPolygons,"Quad"][IDisable,"ZPlugin:Rodin Bridge:Quad"]]
-    [If,#polygonId==0,[VarSet,rbPolygons,"Raw"][IDisable,"ZPlugin:Rodin Bridge:Raw"]]
+    [If,#polygonId==1,[VarSet,rbPolygons,"Quad"][VarSet,rbPolygonId,1][IDisable,"ZPlugin:Rodin Bridge:Quad"]]
+    [If,#polygonId==0,[VarSet,rbPolygons,"Raw"][VarSet,rbPolygonId,0][IDisable,"ZPlugin:Rodin Bridge:Raw"]]
+    [RoutineCall,RBRefreshPolygonRange]
     [RoutineCall,RBSyncConfig]
 ,polygonId]
 
@@ -826,15 +843,29 @@
             [VarSet,beforeSubTool,[SubToolGetID]]
             [IPress,"Tool:PolyMesh3D"]
             [IUpdate,1,1]
+            [VarSet,polyMeshTool,[ToolGetActiveIndex]]
             [VarSet,polyMeshName,[IGetTitle,"Tool:Current Tool"]]
-            [ISet,"Tool:Item Info",beforeToolItem]
-            [IPress,"Tool:SubTool:Append"]
-            [IPress,[StrMerge,"PopUp:",#polyMeshName]]
-            [IUpdate,1,1]
-            [VarSet,subToolCount,[ToolGetSubToolsCount]]
-            [If,subToolCount>0,[SubToolSelect,subToolCount-1]]
-            [VarSet,appendSubTool,[SubToolGetID]]
-            [If,appendSubTool!=beforeSubTool,
+            [VarSet,appendReady,0]
+            [If,polyMeshTool==beforeTool,
+                [IPress,"Tool:SubTool:Duplicate"]
+                [IUpdate,1,1]
+                [VarSet,appendSubTool,[SubToolGetID]]
+                [If,appendSubTool!=beforeSubTool,[VarSet,appendReady,1]]
+            ,
+                [ISet,"Tool:Item Info",beforeToolItem]
+                [IPress,"Tool:SubTool:Append"]
+                [If,[IExists,[StrMerge,"PopUp:",#polyMeshName]],
+                    [IPress,[StrMerge,"PopUp:",#polyMeshName]]
+                    [IUpdate,1,1]
+                    [VarSet,subToolCount,[ToolGetSubToolsCount]]
+                    [If,subToolCount>0,[SubToolSelect,subToolCount-1]]
+                    [VarSet,appendSubTool,[SubToolGetID]]
+                    [If,appendSubTool!=beforeSubTool,[VarSet,appendReady,1]]
+                ,
+                    [Note,"The PolyMesh3D append target is unavailable. Import was cancelled.",,3]
+                ]
+            ]
+            [If,appendReady,
                 [FileNameSetNext,modelPath]
                 [IPress,"Tool:Import"]
                 [IUpdate,1,1]
@@ -983,7 +1014,7 @@
 [IButton,"ZPlugin:Rodin Bridge:OUTPUT","",,1,1]
 [IButton,"ZPlugin:Rodin Bridge:Quad","Generate quad topology",[RoutineCall,RBSetPolygons,1],,.5]
 [IButton,"ZPlugin:Rodin Bridge:Raw","Generate raw topology",[RoutineCall,RBSetPolygons,0],,.5]
-[ISlider,"ZPlugin:Rodin Bridge:Polygon Count",18000,1000,2000,60000,"Requested polygon count",[RoutineCall,RBSyncConfig],,1]
+[ISlider,"ZPlugin:Rodin Bridge:Polygon Count",18000,1000,1000,1000000,"Requested polygon count",[RoutineCall,RBSyncConfig],,1]
 [IButton,"ZPlugin:Rodin Bridge:PBR","Generate PBR texture files",[RoutineCall,RBSetMaterial,1],,.5]
 [IButton,"ZPlugin:Rodin Bridge:Shaded","Generate a shaded color texture",[RoutineCall,RBSetMaterial,0],,.5]
 [IButton,"ZPlugin:Rodin Bridge:1K","Use 1K textures",[RoutineCall,RBSetResolution,1],,.33]

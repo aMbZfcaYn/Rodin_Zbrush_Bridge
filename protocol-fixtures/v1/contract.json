@@ -126,6 +126,15 @@
       "model"
     ],
     "browser_optional": ["brilliant_mode", "model"],
+    "quality_ranges": {
+      "minimum": 1000,
+      "raw_semantics": "triangle_faces",
+      "by_generation": {
+        "gen-1.5": {"Raw": 200000, "Quad": 100000},
+        "gen-2": {"Raw": 1000000, "Quad": 1000000},
+        "gen-2.5": {"Raw": 1000000, "Quad": 200000}
+      }
+    },
     "model_baseline": "obj",
     "simready_fields": "absent"
   },

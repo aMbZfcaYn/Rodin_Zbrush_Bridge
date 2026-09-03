@@ -779,8 +779,8 @@ async fn phase_four_staging_observer_syncs_config_and_preview_without_cli() {
     let request_root = root.0.join("host").join("request");
     fs::write(
         request_root.join("panel.ini"),
-        "generation_type=Manual\nversion=twofive\nmaterial=PBR\nresolution=1K\n\
-         height=321\nalign=Center\npolygons=Quad\nquality=24000\ntext_to=0\n\
+        "generation_type=Manual\nversion=two\nmaterial=PBR\nresolution=1K\n\
+         height=321\nalign=Center\npolygons=Quad\nquality=1000000\ntext_to=0\n\
          bypass=0\nmode=Default\nbrilliant_mode=gen-2.5-high\ncondition_type=image\n\
          voxel_condition_cfg=Rough\nvoxel_condition_weight=0.5\n\
          pcd_condition_uncertainty=0.01\nmodel=obj\n",
@@ -808,6 +808,9 @@ async fn phase_four_staging_observer_syncs_config_and_preview_without_cli() {
         if material["config"]["type"] == "Manual" && material["config"]["height"] == 321 {
             assert_eq!(material["config"]["material"]["type"], json!(["PBR"]));
             assert_eq!(material["config"]["align"], "Center");
+            assert_eq!(material["config"]["quality"], 1_000_000);
+            assert_eq!(material["config"]["mode"], "Brilliant");
+            assert!(material["config"].get("brilliant_mode").is_none());
             assert_eq!(material["config"]["model"], "obj");
             break;
         }
