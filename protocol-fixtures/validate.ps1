@@ -32,7 +32,7 @@ function Read-Fixture {
 
 $fixtureRoot = Join-Path $PSScriptRoot "v1"
 $jsonFiles = @(Get-ChildItem -LiteralPath $fixtureRoot -Recurse -File -Filter "*.json")
-Assert-True ($jsonFiles.Count -eq 11) "Expected exactly eleven Phase 0-4 JSON fixtures"
+Assert-True ($jsonFiles.Count -eq 12) "Expected exactly twelve Phase 0-4 JSON fixtures"
 
 foreach ($file in $jsonFiles) {
     $null = Read-Fixture $file.FullName
@@ -98,6 +98,10 @@ Assert-True ($qualityRanges.by_generation["gen-2"].Raw -eq 1000000) "Gen 2 Raw q
 Assert-True ($qualityRanges.by_generation["gen-2"].Quad -eq 1000000) "Gen 2 Quad quality maximum drifted"
 Assert-True ($qualityRanges.by_generation["gen-2.5"].Raw -eq 1000000) "Gen 2.5 Raw quality maximum drifted"
 Assert-True ($qualityRanges.by_generation["gen-2.5"].Quad -eq 200000) "Gen 2.5 Quad quality maximum drifted"
+$extremeHighRaw = $qualityRanges.effort_overrides["gen-2.5-extreme-high"].Raw
+Assert-True ($extremeHighRaw.adjustable_maximum -eq 2000000) "Gen 2.5 extreme-high Raw adjustable maximum drifted"
+Assert-True ($extremeHighRaw.fixed_presets.Count -eq 1) "Gen 2.5 extreme-high Raw fixed preset count drifted"
+Assert-True ($extremeHighRaw.fixed_presets[0] -eq 10000000) "Gen 2.5 extreme-high Raw 10M preset drifted"
 
 $liveness = Read-Fixture (Join-Path $fixtureRoot "flows/03-liveness.json")
 $livenessMessages = @($liveness.messages | ForEach-Object { $_.message })
@@ -161,6 +165,15 @@ foreach ($required in $contract.task_config.bridge_normalized_required) {
 }
 Assert-True ($phase4Task.config.model -eq "obj") "Phase 4 task must remain importable by ZBrush"
 Assert-True (-not $phase4Task.config.ContainsKey("simReadyOn")) "Phase 4 task must not claim SimReady"
+
+$gen25XHighTask = (Read-Fixture (Join-Path $fixtureRoot "cases/task-gen25-xhigh-10m.json")).task
+Assert-ExactKeys $gen25XHighTask @("type", "id", "prompt", "config", "image", "condition") "Gen 2.5 extreme-high 10M task"
+foreach ($required in $contract.task_config.bridge_normalized_required) {
+    Assert-True ($gen25XHighTask.config.ContainsKey($required)) "Gen 2.5 extreme-high 10M config is missing required field: $required"
+}
+Assert-True ($gen25XHighTask.config.polygons -ceq "Raw") "10M preset must use Raw triangle topology"
+Assert-True ($gen25XHighTask.config.quality -eq 10000000) "10M preset quality drifted"
+Assert-True ($gen25XHighTask.config.brilliant_mode -ceq "gen-2.5-extreme-high") "10M preset effort drifted"
 
 $phase4TextTask = (Read-Fixture (Join-Path $fixtureRoot "cases/task-text-fields.json")).task
 Assert-ExactKeys $phase4TextTask @("type", "id", "prompt", "config", "image", "condition") "Phase 4 text task"

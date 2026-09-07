@@ -128,7 +128,7 @@ fn routines_ui_paths_and_strmerge_calls_are_complete() {
     let buttons = source.matches("[IButton,\"").count();
     assert_eq!(buttons, 51);
     assert_eq!(source.matches("[ISlider,\"").count(), 5);
-    assert_eq!(source.matches("[ISwitch,\"").count(), 1);
+    assert_eq!(source.matches("[ISwitch,\"").count(), 2);
     assert_eq!(source.matches("[IText,\"").count(), 0);
     for path in [
         "ZPlugin:Rodin Bridge:Image Input",
@@ -471,6 +471,9 @@ fn polygon_count_range_tracks_generation_and_topology() {
     assert!(
         source.contains("[ISlider,\"ZPlugin:Rodin Bridge:Polygon Count\",18000,1000,1000,1000000")
     );
+    assert!(source.contains(
+        "[ISwitch,\"ZPlugin:Rodin Bridge:10M Triangles\",0,\"Generate a fixed 10M-triangle model\""
+    ));
 
     let refresh_start = source.find("[RoutineDef,RBRefreshPolygonRange,").unwrap();
     let refresh_end = matching_bracket(&source, refresh_start).unwrap();
@@ -480,18 +483,39 @@ fn polygon_count_range_tracks_generation_and_topology() {
         "[If,rbGenerationVersionId==1,[VarSet,polygonMax,200000]]",
         "[If,(rbGenerationVersionId==1)&&(rbPolygonId==1),[VarSet,polygonMax,100000]]",
         "[If,(rbGenerationVersionId==3)&&(rbPolygonId==1),[VarSet,polygonMax,200000]]",
+        "[If,(rbGenerationVersionId==3)&&(rbBrilliantModeId==5)&&(rbPolygonId==0),[VarSet,polygonMax,2000000]]",
         "[ISetMin,\"ZPlugin:Rodin Bridge:Polygon Count\",1000]",
         "[ISetMax,\"ZPlugin:Rodin Bridge:Polygon Count\",polygonMax]",
         "[If,polygonValue<1000,[ISet,\"ZPlugin:Rodin Bridge:Polygon Count\",1000]]",
         "[If,polygonValue>polygonMax,[ISet,\"ZPlugin:Rodin Bridge:Polygon Count\",polygonMax]]",
+        "[VarSet,rbTenMillionTriangles,0]",
+        "[ISet,\"ZPlugin:Rodin Bridge:10M Triangles\",0]",
+        "[IDisable,\"ZPlugin:Rodin Bridge:10M Triangles\"]",
+        "[IEnable,\"ZPlugin:Rodin Bridge:10M Triangles\"]",
+        "[IDisable,\"ZPlugin:Rodin Bridge:Polygon Count\"]",
     ] {
         assert!(
             refresh.contains(expected),
             "missing polygon range rule: {expected}"
         );
     }
+    let switch_enable = refresh
+        .find("[IEnable,\"ZPlugin:Rodin Bridge:10M Triangles\"]")
+        .unwrap();
+    let switch_show = refresh
+        .find("[IShow,\"ZPlugin:Rodin Bridge:10M Triangles\"]")
+        .unwrap();
+    assert!(
+        switch_enable < switch_show,
+        "eligible 10M switch must be enabled before it is shown"
+    );
 
-    for setter in ["RBSetGenerationVersion", "RBSetPolygons"] {
+    for setter in [
+        "RBSetGenerationType",
+        "RBSetGenerationVersion",
+        "RBSetEffort",
+        "RBSetPolygons",
+    ] {
         let marker = format!("[RoutineDef,{setter},");
         let start = source.find(&marker).unwrap();
         let end = matching_bracket(&source, start).unwrap();
@@ -500,6 +524,22 @@ fn polygon_count_range_tracks_generation_and_topology() {
         let sync = routine.find("[RoutineCall,RBSyncConfig]").unwrap();
         assert!(refresh < sync, "{setter} must clamp before staging");
     }
+
+    let panel_start = source.find("[RoutineDef,RBWritePanel,").unwrap();
+    let panel_end = matching_bracket(&source, panel_start).unwrap();
+    let panel = &source[panel_start..=panel_end];
+    assert!(panel.contains(
+        "[If,(rbTenMillionTriangles)&&(rbGenerationTypeId==1)&&(rbGenerationVersionId==3)&&(rbBrilliantModeId==5)&&(rbPolygonId==0),[VarSet,rbQuality,10000000]]"
+    ));
+
+    let startup_enable = source
+        .rfind("[IEnable,\"ZPlugin:Rodin Bridge:10M Triangles\"]")
+        .unwrap();
+    let initialization_end = source.rfind("[VarSet,rbInitializing,0]").unwrap();
+    assert!(
+        startup_enable > initialization_end,
+        "10M switch must be explicitly enabled at plugin initialization"
+    );
 }
 
 #[test]

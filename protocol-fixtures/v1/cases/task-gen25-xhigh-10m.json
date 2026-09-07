@@ -1,0 +1,38 @@
+{
+  "scenario": "gen25_extreme_high_fixed_10m_triangles",
+  "provenance": [
+    "user_decision_2026-09-04",
+    "docs/PROTOCOL.md section 4"
+  ],
+  "task": {
+    "type": "image",
+    "id": "phase4-gen25-xhigh-10m",
+    "prompt": "",
+    "config": {
+      "type": "OneClick",
+      "material": {"type": ["Shaded"], "resolution": "4K"},
+      "height": 100,
+      "align": "Bottom",
+      "voxel_condition_cfg": "Strict",
+      "voxel_condition_weight": 1,
+      "pcd_condition_uncertainty": 0,
+      "polygons": "Raw",
+      "quality": 10000000,
+      "textTo": false,
+      "bypass": true,
+      "text": "",
+      "mode": "Brilliant",
+      "brilliant_mode": "gen-2.5-extreme-high",
+      "model": "obj"
+    },
+    "image": [
+      {
+        "format": "png",
+        "length": 30,
+        "md5": "acc9698cc4bccc69862ffced59610681",
+        "content": "data:image/png;base64,aW1hZ2UK"
+      }
+    ],
+    "condition": {}
+  }
+}

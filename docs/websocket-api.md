@@ -312,6 +312,10 @@ ZBrush Bridge 会把旧版扁平提交字段和新版嵌套 `config` 统一为�
 | Gen 2 | 1000-1000000 | 1000-1000000 |
 | Gen 2.5 | 1000-1000000 | 1000-200000 |
 
+Gen 2.5 的 `gen-2.5-extreme-high` effort 是例外：`Raw` 可调范围为
+1000-2000000，并额外允许精确的固定预设值 10000000。该预设仍通过既有
+`quality` 字段传递，不增加公开字段；2000001-9999999 等中间值不属于有效范围。
+
 其他数值范围为：`voxel_condition_weight` 0-1、`pcd_condition_uncertainty` 0-0.05；
 超出范围时取最近边界。支持的 ZBrush 结果模型格式为
 `obj`、`fbx`、`stl`。Gen-1.5 Speedy 固定为 1K；Gen-2 不接受 1K；Gen-2.5

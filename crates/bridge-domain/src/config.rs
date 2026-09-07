@@ -226,12 +226,12 @@ impl ConfigInput {
                 0.05,
             ),
             polygons,
-            quality: number(
+            quality: normalize_quality(
                 self.quality.as_ref(),
-                18_000.0,
-                1_000.0,
-                quality_maximum(quality_version, polygons),
-            ) as u32,
+                quality_version,
+                polygons,
+                brilliant_mode,
+            ),
             text_to: boolean(self.text_to.as_ref(), false),
             bypass: boolean(self.bypass.as_ref(), true),
             text: self.text.as_deref().unwrap_or_default().trim().to_owned(),
@@ -349,7 +349,47 @@ fn choice_polygon_type(value: Option<&str>) -> PolygonType {
     }
 }
 
-const fn quality_maximum(version: GenerationVersion, polygons: PolygonType) -> f64 {
+fn normalize_quality(
+    value: Option<&NumberInput>,
+    version: GenerationVersion,
+    polygons: PolygonType,
+    brilliant_mode: Option<BrilliantMode>,
+) -> u32 {
+    let parsed = match value {
+        Some(NumberInput::Number(value)) => *value,
+        Some(NumberInput::Text(value)) => value.trim().parse().unwrap_or(18_000.0),
+        None => 18_000.0,
+    };
+    if !parsed.is_finite() {
+        return 18_000;
+    }
+    if version == GenerationVersion::TwoFive
+        && polygons == PolygonType::Raw
+        && brilliant_mode == Some(BrilliantMode::ExtremeHigh)
+        && parsed == 10_000_000.0
+    {
+        return 10_000_000;
+    }
+    parsed
+        .clamp(1_000.0, quality_maximum(version, polygons, brilliant_mode))
+        .trunc() as u32
+}
+
+const fn quality_maximum(
+    version: GenerationVersion,
+    polygons: PolygonType,
+    brilliant_mode: Option<BrilliantMode>,
+) -> f64 {
+    if matches!(
+        (version, polygons, brilliant_mode),
+        (
+            GenerationVersion::TwoFive,
+            PolygonType::Raw,
+            Some(BrilliantMode::ExtremeHigh)
+        )
+    ) {
+        return 2_000_000.0;
+    }
     match (version, polygons) {
         (GenerationVersion::One, PolygonType::Quad) => 100_000.0,
         (GenerationVersion::One, PolygonType::Raw)
@@ -562,6 +602,47 @@ mod tests {
     }
 
     #[test]
+    fn gen_two_five_extreme_high_raw_has_two_million_range_and_fixed_ten_million() {
+        for (quality, expected) in [
+            (999.0, 1_000),
+            (2_000_000.0, 2_000_000),
+            (2_000_001.0, 2_000_000),
+            (5_000_000.0, 2_000_000),
+            (10_000_000.0, 10_000_000),
+            (10_000_001.0, 2_000_000),
+        ] {
+            let config = ConfigInput {
+                version: Some("gen-2.5".into()),
+                polygons: Some("Raw".into()),
+                quality: Some(NumberInput::Number(quality)),
+                brilliant_mode: Some("gen-2.5-extreme-high".into()),
+                ..ConfigInput::default()
+            }
+            .normalize();
+            assert_eq!(config.quality, expected, "quality {quality}");
+        }
+
+        for (version, brilliant_mode, polygons, expected) in [
+            ("gen-2.5", "gen-2.5-high", "Raw", 1_000_000),
+            ("gen-2.5", "gen-2.5-extreme-high", "Quad", 200_000),
+            ("gen-2", "gen-2.5-extreme-high", "Raw", 1_000_000),
+        ] {
+            let config = ConfigInput {
+                version: Some(version.into()),
+                polygons: Some(polygons.into()),
+                quality: Some(NumberInput::Number(10_000_000.0)),
+                brilliant_mode: Some(brilliant_mode.into()),
+                ..ConfigInput::default()
+            }
+            .normalize();
+            assert_eq!(
+                config.quality, expected,
+                "{version} {brilliant_mode} {polygons}"
+            );
+        }
+    }
+
+    #[test]
     fn serialized_configs_infer_quality_generation_without_private_version() {
         for (mode, brilliant_mode, polygons, quality, expected) in [
             ("Fast", None, "Quad", 100_001.0, 100_000),
@@ -572,6 +653,13 @@ mod tests {
                 "Quad",
                 200_001.0,
                 200_000,
+            ),
+            (
+                "Brilliant",
+                Some("gen-2.5-extreme-high"),
+                "Raw",
+                10_000_000.0,
+                10_000_000,
             ),
         ] {
             let config = ConfigInput {

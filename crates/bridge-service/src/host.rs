@@ -534,6 +534,22 @@ mod tests {
                 200_001.0,
                 200_000,
             ),
+            (
+                "gen-2.5",
+                "Brilliant",
+                Some("gen-2.5-extreme-high"),
+                "Raw",
+                2_000_000.0,
+                2_000_000,
+            ),
+            (
+                "gen-2.5",
+                "Brilliant",
+                Some("gen-2.5-extreme-high"),
+                "Raw",
+                10_000_000.0,
+                10_000_000,
+            ),
         ] {
             let config = ConfigInput {
                 version: Some(version.into()),

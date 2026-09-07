@@ -45,6 +45,7 @@
 [VarDef,rbResolutionId,2]
 [VarDef,rbPolygons,"Raw"]
 [VarDef,rbPolygonId,0]
+[VarDef,rbTenMillionTriangles,0]
 [VarDef,rbAlign,"Bottom"]
 [VarDef,rbAlignId,1]
 [VarDef,rbConditionType,"image"]
@@ -188,6 +189,7 @@
 [RoutineDef,RBWritePanel,
     [VarSet,panelWritten,0]
     [VarSet,rbQuality,[IGet,"ZPlugin:Rodin Bridge:Polygon Count"]]
+    [If,(rbTenMillionTriangles)&&(rbGenerationTypeId==1)&&(rbGenerationVersionId==3)&&(rbBrilliantModeId==5)&&(rbPolygonId==0),[VarSet,rbQuality,10000000]]
     [VarSet,rbHeight,[IGet,"ZPlugin:Rodin Bridge:Height"]]
     [VarSet,rbVoxelWeight,[IGet,"ZPlugin:Rodin Bridge:Voxel Weight"]]
     [VarSet,rbPcdUncertainty,[IGet,"ZPlugin:Rodin Bridge:PCD Uncertainty"]]
@@ -505,6 +507,7 @@
         [IHide,"ZPlugin:Rodin Bridge:Raw"]
         [IHide,"ZPlugin:Rodin Bridge:Polygon Count"]
     ]
+    [RoutineCall,RBRefreshPolygonRange]
     [RoutineCall,RBSyncConfig]
 ,generationType]
 
@@ -549,12 +552,30 @@
     [If,rbGenerationVersionId==1,[VarSet,polygonMax,200000]]
     [If,(rbGenerationVersionId==1)&&(rbPolygonId==1),[VarSet,polygonMax,100000]]
     [If,(rbGenerationVersionId==3)&&(rbPolygonId==1),[VarSet,polygonMax,200000]]
+    [If,(rbGenerationVersionId==3)&&(rbBrilliantModeId==5)&&(rbPolygonId==0),[VarSet,polygonMax,2000000]]
     [ISetMin,"ZPlugin:Rodin Bridge:Polygon Count",1000]
     [ISetMax,"ZPlugin:Rodin Bridge:Polygon Count",polygonMax]
     [VarSet,polygonValue,[IGet,"ZPlugin:Rodin Bridge:Polygon Count"]]
     [If,polygonValue<1000,[ISet,"ZPlugin:Rodin Bridge:Polygon Count",1000]]
     [If,polygonValue>polygonMax,[ISet,"ZPlugin:Rodin Bridge:Polygon Count",polygonMax]]
+    [IHide,"ZPlugin:Rodin Bridge:10M Triangles"]
+    [IDisable,"ZPlugin:Rodin Bridge:10M Triangles"]
+    [IEnable,"ZPlugin:Rodin Bridge:Polygon Count"]
+    [If,(rbGenerationTypeId==1)&&(rbGenerationVersionId==3)&&(rbBrilliantModeId==5)&&(rbPolygonId==0),
+        [IEnable,"ZPlugin:Rodin Bridge:10M Triangles"]
+        [IShow,"ZPlugin:Rodin Bridge:10M Triangles"]
+        [If,rbTenMillionTriangles,[IDisable,"ZPlugin:Rodin Bridge:Polygon Count"]]
+    ,
+        [VarSet,rbTenMillionTriangles,0]
+        [ISet,"ZPlugin:Rodin Bridge:10M Triangles",0]
+    ]
 ]
+
+[RoutineDef,RBSetTenMillionTriangles,
+    [If,#enabled==1,[VarSet,rbTenMillionTriangles,1],[VarSet,rbTenMillionTriangles,0]]
+    [RoutineCall,RBRefreshPolygonRange]
+    [RoutineCall,RBSyncConfig]
+,enabled]
 
 [RoutineDef,RBSetGenerationVersion,
     [IEnable,"ZPlugin:Rodin Bridge:Gen 1.5"]
@@ -592,6 +613,7 @@
     [If,#effort==3,[VarSet,rbBrilliantMode,"gen-2.5-medium"][VarSet,rbBrilliantModeId,3][IDisable,"ZPlugin:Rodin Bridge:Medium"]]
     [If,#effort==4,[VarSet,rbBrilliantMode,"gen-2.5-high"][VarSet,rbBrilliantModeId,4][IDisable,"ZPlugin:Rodin Bridge:High"]]
     [If,#effort==5,[VarSet,rbBrilliantMode,"gen-2.5-extreme-high"][VarSet,rbBrilliantModeId,5][IDisable,"ZPlugin:Rodin Bridge:XHigh"]]
+    [RoutineCall,RBRefreshPolygonRange]
     [RoutineCall,RBSyncConfig]
 ,effort]
 
@@ -1015,6 +1037,7 @@
 [IButton,"ZPlugin:Rodin Bridge:Quad","Generate quad topology",[RoutineCall,RBSetPolygons,1],,.5]
 [IButton,"ZPlugin:Rodin Bridge:Raw","Generate raw topology",[RoutineCall,RBSetPolygons,0],,.5]
 [ISlider,"ZPlugin:Rodin Bridge:Polygon Count",18000,1000,1000,1000000,"Requested polygon count",[RoutineCall,RBSyncConfig],,1]
+[ISwitch,"ZPlugin:Rodin Bridge:10M Triangles",0,"Generate a fixed 10M-triangle model",[RoutineCall,RBSetTenMillionTriangles,1],[RoutineCall,RBSetTenMillionTriangles,0],,1]
 [IButton,"ZPlugin:Rodin Bridge:PBR","Generate PBR texture files",[RoutineCall,RBSetMaterial,1],,.5]
 [IButton,"ZPlugin:Rodin Bridge:Shaded","Generate a shaded color texture",[RoutineCall,RBSetMaterial,0],,.5]
 [IButton,"ZPlugin:Rodin Bridge:1K","Use 1K textures",[RoutineCall,RBSetResolution,1],,.33]
@@ -1048,3 +1071,4 @@
 [RoutineCall,RBSetAlign,1]
 [RoutineCall,RBSetVoxelMode,1]
 [VarSet,rbInitializing,0]
+[IEnable,"ZPlugin:Rodin Bridge:10M Triangles"]

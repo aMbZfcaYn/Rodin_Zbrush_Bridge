@@ -324,6 +324,12 @@ SimReady 是 Omniverse 专属扩展，不是 Blender/C4D/ZBrush 通用契约，�
   | Gen 2 | `1000..1000000` | `1000..1000000` |
   | Gen 2.5 | `1000..1000000` | `1000..200000` |
 
+  Gen 2.5 `gen-2.5-extreme-high` + `Raw` 覆盖上述基线：连续可调范围为
+  `1000..2000000`，并允许固定预设 `10000000`。固定预设继续使用既有 `quality`
+  字段，不新增 wire 字段。只有精确的 `10000000` 保留；`2000001..9999999`、大于
+  `10000000` 的值以及其他 generation/effort/topology 中的 `10000000` 均按各自连续
+  上限 clamp。
+
 - Gen 1.5 Fast 强制 1K；其他 Gen 1.5 mode 不允许 1K 时按既定规则提升。
 - Gen 2 使用 Brilliant，1K 提升到 2K。
 - Gen 2.5 强制 Brilliant、4K，并输出 `brilliant_mode`。

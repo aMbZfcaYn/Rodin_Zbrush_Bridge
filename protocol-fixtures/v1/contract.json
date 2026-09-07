@@ -133,6 +133,14 @@
         "gen-1.5": {"Raw": 200000, "Quad": 100000},
         "gen-2": {"Raw": 1000000, "Quad": 1000000},
         "gen-2.5": {"Raw": 1000000, "Quad": 200000}
+      },
+      "effort_overrides": {
+        "gen-2.5-extreme-high": {
+          "Raw": {
+            "adjustable_maximum": 2000000,
+            "fixed_presets": [10000000]
+          }
+        }
       }
     },
     "model_baseline": "obj",

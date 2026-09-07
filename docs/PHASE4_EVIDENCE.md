@@ -143,3 +143,20 @@ Python、timer 和安装目录 runtime 写入。host 单测覆盖旧 ZScript 尾
   面数范围逐项匹配契约。
 - 本次未在真实 ZBrush 中编译或加载修改后的 ZScript；六种组合的可视范围、切换夹紧和
   staging 值仍需实机复测，不能由静态测试替代。
+
+## 7. 2026-09-04 Gen 2.5 XHigh 高面数选项
+
+- Gen 2.5 `gen-2.5-extreme-high` 的 `Raw` 三角面数连续可调范围扩展为
+  `1000..2000000`。
+- ZScript 增加独立的 `10M Triangles` 开关；仅在 OneClick、Gen 2.5、XHigh、Raw
+  组合下显示。开启时通过既有 `quality=10000000` 提交固定预设，并禁用连续面数滑块。
+- `bridge-domain` 仅接受该组合下精确的 10000000；中间值、超出值和其他组合的
+  10000000 按对应连续上限归一化。
+- 本次未改变公开字段、任务状态机、安装结构、依赖或用户数据迁移语义；契约新增了
+  10M task fixture，并更新了质量范围说明。
+- 已通过针对性的 domain、host wire roundtrip 和 ZScript static 测试；真实 ZBrush
+  编译/加载及 Rodin 网页端到端生成仍需实机复测，不能由这些测试替代。
+- 2026-09-07 实机反馈显示该 switch 可见但处于禁用态。ZScript 刷新流程现已在不适用
+  组合中显式禁用并隐藏，在适用组合中先 `IEnable` 再 `IShow`，且初始化末尾显式启用，
+  避免 ZPlugin switch 状态被其他插件加载过程保留为禁用。修正后的 `.zsc` 仍待重新编译
+  和实机验证。
