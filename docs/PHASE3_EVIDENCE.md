@@ -165,6 +165,10 @@ macOS `ShellExecute` 文档形式使用 `open ...`，宿主命令改为
 `open -n -g <bundle> --args ...`，不再使用 Terminal 可执行但宿主未接受的绝对首词。
 源码静态检查不能替代宿主结果；重新编译 `.zsc`、重新运行 GitHub Actions 并在同一 M4 /
 ZBrush 2026.1.2 上确认启动、状态、退出和重启前，本项保持 Retest，Gate P3 仍未完全满足。
+为区分 ZBrush 内的可见性和 `ShellExecute` 行为，ZScript 另提供不依赖 sidecar/session
+目录的 `Launch Diagnostics` 内存投影。它只显示 bundle metadata/二进制探测、命令长度、
+调用阶段和 ready marker，不记录绝对路径、session 标识或完整命令；该投影仍须随下一构建
+在同一实机上复测。
 
 按 2026-08-25 用户决定，除已完成的 Windows 2026.2.1.1 启动/退出/重启生命周期外，
 其余 Gate P3 实机测试统一延期到当前开发结束，并交由其他测试人员执行。延期不改变 Gate

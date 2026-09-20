@@ -515,6 +515,12 @@ marker 或文本投影必须通过临时文件加 rename 更新。ZScript 读到
 成功的 `status`、`health` 和 `diagnose` 只读取或刷新状态，不得清除上一条操作错误。
 daemon 的连接、心跳或普通状态刷新不得清除该文件，否则在线网页会掩盖宿主提交失败的原因。
 
+sidecar 尚未创建 session 目录时，ZScript 必须仍能提供当前会话内的去敏启动诊断投影。
+该投影只包含启动阶段、平台 adapter、bundle metadata/二进制可见性、命令长度、是否进入并
+返回 `ShellExecute` 以及 ready marker 可见性；禁止包含安装绝对路径、session 标识、控制
+token 或完整命令。它是宿主 UI 的临时诊断状态，不得作为 daemon、SQLite 或任务状态的
+事实来源，也不得为此写入只读安装目录。
+
 ### 5.5 稳定导入目录
 
 `begin-import` 成功后发布：

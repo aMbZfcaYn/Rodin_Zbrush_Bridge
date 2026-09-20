@@ -126,7 +126,7 @@ fn routines_ui_paths_and_strmerge_calls_are_complete() {
     );
 
     let buttons = source.matches("[IButton,\"").count();
-    assert_eq!(buttons, 51);
+    assert_eq!(buttons, 52);
     assert_eq!(source.matches("[ISlider,\"").count(), 5);
     assert_eq!(source.matches("[ISwitch,\"").count(), 2);
     assert_eq!(source.matches("[IText,\"").count(), 0);
@@ -153,6 +153,7 @@ fn routines_ui_paths_and_strmerge_calls_are_complete() {
         "ZPlugin:Rodin Bridge:Status",
         "ZPlugin:Rodin Bridge:Import Result",
         "ZPlugin:Rodin Bridge:Diagnostics",
+        "ZPlugin:Rodin Bridge:Launch Diagnostics",
         "ZPlugin:Rodin Bridge:INPUT",
         "ZPlugin:Rodin Bridge:CONDITION",
         "ZPlugin:Rodin Bridge:GENERATION",
@@ -692,8 +693,42 @@ fn sidecar_launch_stays_below_the_zscript_command_limit() {
     assert_eq!(routine.matches("\" --root \"").count(), 1);
     assert_eq!(routine.matches("\" --args --root \"").count(), 1);
     assert!(routine.find("\" --session \"").unwrap() < routine.find("\" --root \"").unwrap());
-    assert!(routine.contains("[If,[StrLength,command]<255,"));
+    assert!(routine.contains("[VarSet,rbLaunchCommandLength,[StrLength,command]]"));
+    assert!(routine.contains("[If,rbLaunchCommandLength<255,"));
+    assert!(routine.contains("[VarSet,rbLaunchStage,\"shell_execute_entered\"]"));
+    assert!(routine.contains("[VarSet,rbLaunchStage,\"shell_execute_returned\"]"));
+    assert!(routine.contains("[VarSet,rbLaunchStage,\"command_too_long\"]"));
+    assert!(routine.contains("[VarSet,rbLaunchStage,\"binary_missing\"]"));
     assert!(routine.contains("Move the ZBrush Asset Directory to a shorter path."));
+}
+
+#[test]
+fn launch_diagnostics_work_without_the_sidecar_and_remain_redacted() {
+    let source = source();
+    let start = source.find("[RoutineDef,RBShowLaunchDiagnostics,").unwrap();
+    let end = matching_bracket(&source, start).expect("launch diagnostics are balanced");
+    let routine = &source[start..=end];
+
+    assert!(routine.contains("[RoutineCall,RBResolvePaths]"));
+    assert!(!routine.contains("[RoutineCall,RBRunBridge"));
+    assert!(routine.contains("[FileExists,rbSidecarInfo]"));
+    assert!(routine.contains("[FileExists,rbSidecar]"));
+    assert!(routine.contains("[FileExists,readyMarker]"));
+    for field in [
+        "stage=",
+        "adapter=",
+        "host_mode=",
+        "bundle_info_visible=",
+        "binary_visible=",
+        "command_length=",
+        "shell_execute=",
+        "ready_marker=",
+    ] {
+        assert!(routine.contains(field), "missing launch field: {field}");
+    }
+    assert!(!routine.contains("rbInstallData"));
+    assert!(!routine.contains("rbSession,"));
+    assert!(!routine.contains("command,"));
 }
 
 #[test]

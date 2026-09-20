@@ -8,7 +8,15 @@
 [VarDef,rbSessionRoot,""]
 [VarDef,rbSidecar,""]
 [VarDef,rbSidecarApp,""]
+[VarDef,rbSidecarInfo,""]
 [VarDef,rbLaunchAvailable,0]
+[VarDef,rbLaunchStage,"not_attempted"]
+[VarDef,rbLaunchAdapter,"unresolved"]
+[VarDef,rbLaunchBundleInfoVisible,0]
+[VarDef,rbLaunchBinaryVisible,0]
+[VarDef,rbLaunchCommandLength,0]
+[VarDef,rbLaunchShellExecute,0]
+[VarDef,rbLaunchReadyVisible,0]
 [VarDef,rbImportSucceeded,0]
 [VarDef,rbAckPending,0]
 [VarDef,rbInitializing,1]
@@ -94,9 +102,11 @@
     ]
     [If,rbOS==0,
         [VarSet,rbSidecarApp,""]
+        [VarSet,rbSidecarInfo,""]
         [VarSet,rbSidecar,[StrMerge,rbInstallData,"bin/rodin-bridge.exe"]]
     ,
         [VarSet,rbSidecarApp,[StrMerge,rbInstallData,"bin/RodinBridgeSidecar.app"]]
+        [VarSet,rbSidecarInfo,[StrMerge,rbSidecarApp,"/Contents/Info.plist"]]
         [VarSet,rbSidecar,[StrMerge,rbSidecarApp,"/Contents/MacOS/rodin-bridge"]]
     ]
 ]
@@ -104,7 +114,18 @@
 [RoutineDef,RBRunBridge,
     [RoutineCall,RBResolvePaths]
     [VarSet,rbLaunchAvailable,0]
-    [If,[FileExists,rbSidecar],
+    [VarSet,rbLaunchStage,"resolved"]
+    [VarSet,rbLaunchCommandLength,0]
+    [VarSet,rbLaunchShellExecute,0]
+    [If,rbOS==0,
+        [VarSet,rbLaunchAdapter,"windows-direct"]
+        [VarSet,rbLaunchBundleInfoVisible,0]
+    ,
+        [VarSet,rbLaunchAdapter,"macos-open"]
+        [VarSet,rbLaunchBundleInfoVisible,[FileExists,rbSidecarInfo]]
+    ]
+    [VarSet,rbLaunchBinaryVisible,[FileExists,rbSidecar]]
+    [If,rbLaunchBinaryVisible,
         [VarSet,quote,[StrFromAsc,34]]
         [If,rbVersion>=2026.1,
             [If,rbOS==0,
@@ -122,13 +143,19 @@
             [VarSet,argsB,[StrMerge," --host-version ",quote,rbVersion,quote," ",commandName]]
         ]
         [VarSet,command,[StrMerge,argsA,argsB]]
-        [If,[StrLength,command]<255,
+        [VarSet,rbLaunchCommandLength,[StrLength,command]]
+        [If,rbLaunchCommandLength<255,
+            [VarSet,rbLaunchStage,"shell_execute_entered"]
+            [VarSet,rbLaunchShellExecute,1]
             [ShellExecute,command]
+            [VarSet,rbLaunchStage,"shell_execute_returned"]
             [VarSet,rbLaunchAvailable,1]
         ,
+            [VarSet,rbLaunchStage,"command_too_long"]
             [Note,"Rodin Bridge command path is too long. Move the ZBrush Asset Directory to a shorter path.",,3]
         ]
     ,
+        [VarSet,rbLaunchStage,"binary_missing"]
         [Note,"Rodin Bridge sidecar is missing. Reinstall the plugin and verify the signed binary.",,3]
     ]
 ,commandName]
@@ -993,6 +1020,26 @@
     [If,rbLaunchAvailable,[VarSet,diagnosticsPath,[StrMerge,rbSessionRoot,"host/status/diagnostics.txt"]][RoutineCall,RBReadShortText,diagnosticsPath,"Diagnostics are unavailable."]]
 ]
 
+[RoutineDef,RBShowLaunchDiagnostics,
+    [RoutineCall,RBResolvePaths]
+    [VarSet,rbLaunchBinaryVisible,[FileExists,rbSidecar]]
+    [If,rbOS==0,
+        [VarSet,rbLaunchAdapter,"windows-direct"]
+        [VarSet,rbLaunchBundleInfoVisible,0]
+    ,
+        [VarSet,rbLaunchAdapter,"macos-open"]
+        [VarSet,rbLaunchBundleInfoVisible,[FileExists,rbSidecarInfo]]
+    ]
+    [VarSet,readyMarker,[StrMerge,rbSessionRoot,"host/status/bridge.txt"]]
+    [VarSet,rbLaunchReadyVisible,[FileExists,readyMarker]]
+    [If,rbVersion>=2026.1,[VarSet,hostMode,"session"],[VarSet,hostMode,"root"]]
+    [VarSet,launchDiagnosticA,[StrMerge,"stage=",rbLaunchStage,rbNewline,"adapter=",rbLaunchAdapter,rbNewline,"host_mode=",hostMode,rbNewline]]
+    [VarSet,launchDiagnosticB,[StrMerge,"bundle_info_visible=",rbLaunchBundleInfoVisible,rbNewline,"binary_visible=",rbLaunchBinaryVisible,rbNewline,"command_length=",rbLaunchCommandLength,rbNewline]]
+    [VarSet,launchDiagnosticC,[StrMerge,"shell_execute=",rbLaunchShellExecute,rbNewline,"ready_marker=",rbLaunchReadyVisible]]
+    [VarSet,launchDiagnostic,[StrMerge,launchDiagnosticA,launchDiagnosticB,launchDiagnosticC]]
+    [Note,launchDiagnostic,,6]
+]
+
 [ISubPalette,"ZPlugin:Rodin Bridge"]
 [IButton,"ZPlugin:Rodin Bridge:INPUT","",,1,1]
 [IButton,"ZPlugin:Rodin Bridge:Image Input","Generate from one to eight reference images",[RoutineCall,RBSetImageInput],,.5]
@@ -1056,6 +1103,7 @@
 [IButton,"ZPlugin:Rodin Bridge:Import Result","Import web inbox first, then generated result",[RoutineCall,RBImportResult],,.5]
 [IButton,"ZPlugin:Rodin Bridge:Open Rodin","Open Rodin in the default browser",[RoutineCall,RBOpenRodin],,.5]
 [IButton,"ZPlugin:Rodin Bridge:Diagnostics","Show a redacted diagnostic summary",[RoutineCall,RBShowDiagnostics],,.5]
+[IButton,"ZPlugin:Rodin Bridge:Launch Diagnostics","Show the current host launch projection",[RoutineCall,RBShowLaunchDiagnostics],,1]
 
 [RoutineCall,RBResolvePaths]
 [VarSet,rbEnsureRequested,1]
