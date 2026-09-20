@@ -154,11 +154,13 @@ Gatekeeper 后可在 Terminal 成功执行 `status`，返回 `ok=1 public_port=6
 Activity Monitor 中没有 `rodin-bridge` 进程，因此 sidecar 二进制、daemon 和端口已排除，
 故障收敛到 ZScript `ShellExecute` 启动层，而不是 session 投影路径。
 
-当前 macOS 命令以带引号的绝对路径作为首词；默认 2026.1 Asset Directory 又包含
-`Application Support`。实现已改为以 `/usr/bin/env` 作为无空格首词，再直接 `exec` 已引用的
-sidecar 路径。源码静态检查不能替代宿主结果；重新编译 `.zsc`、重新运行 GitHub Actions 并
-在同一 M4 / ZBrush 2026.1.2 上确认启动、状态、退出和重启前，本项保持 Retest，Gate P3
-仍未完全满足。
+第一次修正把 macOS 命令改为以 `/usr/bin/env` 作为无空格首词，再直接 `exec` 已引用的
+sidecar 路径。2026-09-20 后续实机复测确认，已安装 sidecar 仍可在 Terminal 手动运行，但
+ZBrush 启动后 Activity Monitor 仍看不到 `rodin-bridge`，证明该间接启动方案同样失败。
+实现因此改用后台 `.app` bundle，并通过 `/usr/bin/open -n -g <bundle> --args ...` 交给
+Launch Services 启动。源码静态检查不能替代宿主结果；重新编译 `.zsc`、重新运行 GitHub
+Actions 并在同一 M4 / ZBrush 2026.1.2 上确认启动、状态、退出和重启前，本项保持 Retest，
+Gate P3 仍未完全满足。
 
 按 2026-08-25 用户决定，除已完成的 Windows 2026.2.1.1 启动/退出/重启生命周期外，
 其余 Gate P3 实机测试统一延期到当前开发结束，并交由其他测试人员执行。延期不改变 Gate

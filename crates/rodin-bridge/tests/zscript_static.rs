@@ -675,14 +675,21 @@ fn sidecar_launch_stays_below_the_zscript_command_limit() {
         .contains("[VarSet,argsA,[StrMerge,rbSidecar,\" --root \",quote,rbSessionRoot,quote]]"));
     assert!(routine.contains("[If,rbOS==0,"));
     assert!(routine.contains(
-        "[VarSet,argsA,[StrMerge,\"/usr/bin/env \",quote,rbSidecar,quote,\" --host-version \",quote,rbVersion,quote]]"
+        "[VarSet,argsA,[StrMerge,\"/usr/bin/open -n -g \",quote,rbSidecarApp,quote,\" --args --host-version \",quote,rbVersion,quote]]"
     ));
     assert!(routine.contains(
-        "[VarSet,argsA,[StrMerge,\"/usr/bin/env \",quote,rbSidecar,quote,\" --root \",quote,rbSessionRoot,quote]]"
+        "[VarSet,argsA,[StrMerge,\"/usr/bin/open -n -g \",quote,rbSidecarApp,quote,\" --args --root \",quote,rbSessionRoot,quote]]"
     ));
-    assert_eq!(routine.matches("\"/usr/bin/env \"").count(), 2);
+    assert_eq!(routine.matches("\"/usr/bin/open -n -g \"").count(), 2);
+    assert_eq!(routine.matches("\" --args ").count(), 2);
+    assert!(!routine.contains("/usr/bin/env"));
+    assert!(source
+        .contains("[VarSet,rbSidecarApp,[StrMerge,rbInstallData,\"bin/RodinBridgeSidecar.app\"]]"));
+    assert!(source
+        .contains("[VarSet,rbSidecar,[StrMerge,rbSidecarApp,\"/Contents/MacOS/rodin-bridge\"]]"));
     assert_eq!(routine.matches("\" --session \"").count(), 1);
-    assert_eq!(routine.matches("\" --root \"").count(), 2);
+    assert_eq!(routine.matches("\" --root \"").count(), 1);
+    assert_eq!(routine.matches("\" --args --root \"").count(), 1);
     assert!(routine.find("\" --session \"").unwrap() < routine.find("\" --root \"").unwrap());
     assert!(routine.contains("[If,[StrLength,command]<255,"));
     assert!(routine.contains("Move the ZBrush Asset Directory to a shorter path."));

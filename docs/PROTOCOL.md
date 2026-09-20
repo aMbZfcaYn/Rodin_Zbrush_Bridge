@@ -387,9 +387,10 @@ rodin-bridge --host-version <version> --session <ZBrushInfo-7> <command>
 rodin-bridge --root <absolute-session-root> --host-version <version> <command>
 ```
 
-2026.1+ 的 sidecar 必须根据 host version 选择此分支，校验自身位于标准
-`<Asset Directory>/ZStartup/ZPlugs64/RodinBridgeData/bin/` 布局，再以 Asset Directory
-和经过单路径组件校验的 `ZBrushInfo-7` 推导
+2026.1+ 的 sidecar 必须根据 host version 选择此分支。Windows 可执行文件必须位于标准
+`<Asset Directory>/ZStartup/ZPlugs64/RodinBridgeData/bin/`；macOS 可执行文件必须位于该
+`bin/` 下的 `RodinBridgeSidecar.app/Contents/MacOS/`。sidecar 校验对应平台的完整固定父级
+布局后，再以 Asset Directory 和经过单路径组件校验的 `ZBrushInfo-7` 推导
 `<Asset Directory>/PluginData/RodinBridge/sessions/<session>/`。该物理路径必须与
 `ZPLUGINDATA_RodinBridge/sessions/<session>/` 逐字对应。这样可以避免 ZScript
 `StrMerge` 的 255 字符上限截断包含两条绝对路径的命令。

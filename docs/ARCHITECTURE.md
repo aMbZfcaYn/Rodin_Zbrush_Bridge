@@ -218,11 +218,14 @@ sidecar 禁止调用或注入 ZBrush API。Windows sidecar/CLI 使用 GUI subsys
 宿主已验证的未加首引号形式；macOS 路径引用保留在独立分支，不能用该 Windows 行为推断。
 Windows 宿主命令不得弹出控制台窗口，错误通过状态投影返回 ZPlugin UI。Windows URL adapter 使用系统
 `url.dll,FileProtocolHandler` 并设置 `CREATE_NO_WINDOW`，避免默认 handler 包装器创建控制台。
-这些 PE/进程标志只在 Windows target 启用；macOS 继续使用无扩展名原生 sidecar 和
-`webbrowser` 的原生系统 URL handler。macOS ZBrush 2026.1.2 实机确认以带引号的 sidecar
-绝对路径作为 `ShellExecute` 首词时不会创建进程；macOS 分支因此使用系统自带的
-`/usr/bin/env` 作为无空格首词，并由它直接 `exec` 带空格路径下的 sidecar。该适配不引入
-脚本或用户运行时依赖，后续 universal2 打包不依赖 Windows 启动语义。
+这些 PE/进程标志只在 Windows target 启用；macOS 继续使用 universal2 原生 sidecar 和
+`webbrowser` 的原生系统 URL handler。macOS ZBrush 2026.1.2 实机先后确认，以带引号的
+sidecar 绝对路径作为 `ShellExecute` 首词，以及改由 `/usr/bin/env` 间接启动，均不会创建
+sidecar 进程；同一已安装二进制在 Terminal 手动运行正常。因此 macOS 包必须把 sidecar
+放入后台 `.app` bundle，并由系统自带的 `/usr/bin/open -n -g <bundle> --args ...` 通过
+Launch Services 启动。`-n` 保证每次短生命周期 CLI 命令均创建新实例，`-g` 避免抢占前台；
+该适配不引入脚本或用户运行时依赖，也不改变 Windows 启动语义。开发包可以使用 ad-hoc
+签名，发布包仍必须对完整 bundle 使用 Developer ID 签名并完成公证。
 
 ### 4.3 私有控制通道
 
@@ -253,7 +256,11 @@ RodinBridge.zsc
 RodinBridgeData/
   bin/
     rodin-bridge.exe        # Windows 包
-    rodin-bridge            # macOS 包，universal2
+    RodinBridgeSidecar.app/ # macOS 包，后台 app bundle
+      Contents/
+        Info.plist
+        MacOS/
+          rodin-bridge      # universal2
   config/
     defaults.json
   resources/

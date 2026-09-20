@@ -442,6 +442,9 @@ async fn modern_session_arguments_derive_the_official_writable_root() {
     let root = TestRoot::new("modern-derived-root");
     let asset_root = root.0.join("asset-root");
     let zplugs = asset_root.join("ZStartup/ZPlugs64");
+    #[cfg(target_os = "macos")]
+    let install_root = zplugs.join("RodinBridgeData/bin/RodinBridgeSidecar.app/Contents/MacOS");
+    #[cfg(not(target_os = "macos"))]
     let install_root = zplugs.join("RodinBridgeData/bin");
     fs::create_dir_all(&install_root).expect("create standard install tree");
     let installed = install_root.join(binary().file_name().expect("binary file name"));

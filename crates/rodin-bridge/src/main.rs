@@ -527,7 +527,7 @@ fn derive_modern_session_root(executable: &Path, session: &str) -> Result<PathBu
     if !valid_session_component(session) {
         return Err("--session needs a safe path component");
     }
-    let bin = named_parent(executable, "bin")?;
+    let bin = installation_bin(executable)?;
     let data = named_parent(bin, "RodinBridgeData")?;
     let zplugs = named_parent(data, "ZPlugs64")?;
     let zstartup = named_parent(zplugs, "ZStartup")?;
@@ -539,6 +539,19 @@ fn derive_modern_session_root(executable: &Path, session: &str) -> Result<PathBu
         .join("RodinBridge")
         .join("sessions")
         .join(session))
+}
+
+#[cfg(target_os = "macos")]
+fn installation_bin(executable: &Path) -> Result<&Path, &'static str> {
+    let macos = named_parent(executable, "MacOS")?;
+    let contents = named_parent(macos, "Contents")?;
+    let app = named_parent(contents, "RodinBridgeSidecar.app")?;
+    named_parent(app, "bin")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn installation_bin(executable: &Path) -> Result<&Path, &'static str> {
+    named_parent(executable, "bin")
 }
 
 fn named_parent<'a>(path: &'a Path, expected: &str) -> Result<&'a Path, &'static str> {
@@ -671,13 +684,27 @@ mod tests {
 
     #[test]
     fn modern_root_is_derived_only_from_the_standard_install_layout() {
+        #[cfg(target_os = "macos")]
+        let executable = Path::new(
+            "/asset/ZStartup/ZPlugs64/RodinBridgeData/bin/RodinBridgeSidecar.app/Contents/MacOS/rodin-bridge",
+        );
+        #[cfg(not(target_os = "macos"))]
         let executable = Path::new("/asset/ZStartup/ZPlugs64/RodinBridgeData/bin/rodin-bridge");
         assert_eq!(
             derive_modern_session_root(executable, "session-01").unwrap(),
             PathBuf::from("/asset/PluginData/RodinBridge/sessions/session-01")
         );
+        #[cfg(target_os = "macos")]
+        let invalid_executable = Path::new(
+            "/asset/ZStartup/ZPlugs64/OtherData/bin/RodinBridgeSidecar.app/Contents/MacOS/rodin-bridge",
+        );
+        #[cfg(not(target_os = "macos"))]
+        let invalid_executable = Path::new("/asset/ZStartup/ZPlugs64/OtherData/bin/rodin-bridge");
+        assert!(derive_modern_session_root(invalid_executable, "session-01").is_err());
+
+        #[cfg(target_os = "macos")]
         assert!(derive_modern_session_root(
-            Path::new("/asset/ZStartup/ZPlugs64/OtherData/bin/rodin-bridge"),
+            Path::new("/asset/ZStartup/ZPlugs64/RodinBridgeData/bin/rodin-bridge"),
             "session-01"
         )
         .is_err());
