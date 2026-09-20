@@ -170,6 +170,12 @@ ZBrush 2026.1.2 上确认启动、状态、退出和重启前，本项保持 Ret
 调用阶段和 ready marker，不记录绝对路径、session 标识或完整命令；该投影仍须随下一构建
 在同一实机上复测。
 
+随后实机投影仅 `ready_marker=0`，其余值为 `stage=shell_execute_returned`、
+`adapter=macos-open`、`host_mode=session`、bundle metadata/二进制可见、命令长度合格且
+`shell_execute=1`。这排除了 quarantine、执行位、安装可见性和 ZScript 分支；实现进一步
+移除 `-n -g`，收敛为 Maxon 文档示例对应的 `open <bundle> --args ...`。若该最小形式仍不
+创建 session，则不再继续排列 `open` 参数，而应设计新的 macOS 启动 adapter。
+
 按 2026-08-25 用户决定，除已完成的 Windows 2026.2.1.1 启动/退出/重启生命周期外，
 其余 Gate P3 实机测试统一延期到当前开发结束，并交由其他测试人员执行。延期不改变 Gate
 状态，也不能作为支持声明的依据。用户同时明确批准这些 Deferred 项不阻塞 Phase 4
