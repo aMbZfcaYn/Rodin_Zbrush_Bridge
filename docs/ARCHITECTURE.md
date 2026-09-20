@@ -219,7 +219,10 @@ sidecar 禁止调用或注入 ZBrush API。Windows sidecar/CLI 使用 GUI subsys
 Windows 宿主命令不得弹出控制台窗口，错误通过状态投影返回 ZPlugin UI。Windows URL adapter 使用系统
 `url.dll,FileProtocolHandler` 并设置 `CREATE_NO_WINDOW`，避免默认 handler 包装器创建控制台。
 这些 PE/进程标志只在 Windows target 启用；macOS 继续使用无扩展名原生 sidecar 和
-`webbrowser` 的原生系统 URL handler，后续 universal2 打包不依赖 Windows 启动语义。
+`webbrowser` 的原生系统 URL handler。macOS ZBrush 2026.1.2 实机确认以带引号的 sidecar
+绝对路径作为 `ShellExecute` 首词时不会创建进程；macOS 分支因此使用系统自带的
+`/usr/bin/env` 作为无空格首词，并由它直接 `exec` 带空格路径下的 sidecar。该适配不引入
+脚本或用户运行时依赖，后续 universal2 打包不依赖 Windows 启动语义。
 
 ### 4.3 私有控制通道
 

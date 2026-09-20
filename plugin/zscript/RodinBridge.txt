@@ -107,14 +107,14 @@
             [If,rbOS==0,
                 [VarSet,argsA,[StrMerge,rbSidecar," --host-version ",quote,rbVersion,quote]]
             ,
-                [VarSet,argsA,[StrMerge,quote,rbSidecar,quote," --host-version ",quote,rbVersion,quote]]
+                [VarSet,argsA,[StrMerge,"/usr/bin/env ",quote,rbSidecar,quote," --host-version ",quote,rbVersion,quote]]
             ]
             [VarSet,argsB,[StrMerge," --session ",quote,rbSession,quote," ",commandName]]
         ,
             [If,rbOS==0,
                 [VarSet,argsA,[StrMerge,rbSidecar," --root ",quote,rbSessionRoot,quote]]
             ,
-                [VarSet,argsA,[StrMerge,quote,rbSidecar,quote," --root ",quote,rbSessionRoot,quote]]
+                [VarSet,argsA,[StrMerge,"/usr/bin/env ",quote,rbSidecar,quote," --root ",quote,rbSessionRoot,quote]]
             ]
             [VarSet,argsB,[StrMerge," --host-version ",quote,rbVersion,quote," ",commandName]]
         ]
