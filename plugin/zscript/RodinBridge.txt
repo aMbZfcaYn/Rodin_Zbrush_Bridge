@@ -110,14 +110,14 @@
             [If,rbOS==0,
                 [VarSet,argsA,[StrMerge,rbSidecar," --host-version ",quote,rbVersion,quote]]
             ,
-                [VarSet,argsA,[StrMerge,"/usr/bin/open -n -g ",quote,rbSidecarApp,quote," --args --host-version ",quote,rbVersion,quote]]
+                [VarSet,argsA,[StrMerge,"open -n -g ",quote,rbSidecarApp,quote," --args --host-version ",quote,rbVersion,quote]]
             ]
             [VarSet,argsB,[StrMerge," --session ",quote,rbSession,quote," ",commandName]]
         ,
             [If,rbOS==0,
                 [VarSet,argsA,[StrMerge,rbSidecar," --root ",quote,rbSessionRoot,quote]]
             ,
-                [VarSet,argsA,[StrMerge,"/usr/bin/open -n -g ",quote,rbSidecarApp,quote," --args --root ",quote,rbSessionRoot,quote]]
+                [VarSet,argsA,[StrMerge,"open -n -g ",quote,rbSidecarApp,quote," --args --root ",quote,rbSessionRoot,quote]]
             ]
             [VarSet,argsB,[StrMerge," --host-version ",quote,rbVersion,quote," ",commandName]]
         ]

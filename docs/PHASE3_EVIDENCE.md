@@ -157,10 +157,14 @@ Activity Monitor 中没有 `rodin-bridge` 进程，因此 sidecar 二进制、da
 第一次修正把 macOS 命令改为以 `/usr/bin/env` 作为无空格首词，再直接 `exec` 已引用的
 sidecar 路径。2026-09-20 后续实机复测确认，已安装 sidecar 仍可在 Terminal 手动运行，但
 ZBrush 启动后 Activity Monitor 仍看不到 `rodin-bridge`，证明该间接启动方案同样失败。
-实现因此改用后台 `.app` bundle，并通过 `/usr/bin/open -n -g <bundle> --args ...` 交给
-Launch Services 启动。源码静态检查不能替代宿主结果；重新编译 `.zsc`、重新运行 GitHub
-Actions 并在同一 M4 / ZBrush 2026.1.2 上确认启动、状态、退出和重启前，本项保持 Retest，
-Gate P3 仍未完全满足。
+实现因此改用后台 `.app` bundle。首次 bundle 复测确认，在 Terminal 中执行完整的
+`/usr/bin/open -n -g <bundle> --args --host-version 2026.1.2 --session ... ensure` 能发布
+`status=ready`；安装 `.zsc` 哈希和命令长度也正确。ZBrush 内点击 Status 时通过了 sidecar
+存在和长度检查并进入 `ShellExecute` 分支，但仍未生成新的 session 目录。由于 Maxon 的
+macOS `ShellExecute` 文档形式使用 `open ...`，宿主命令改为
+`open -n -g <bundle> --args ...`，不再使用 Terminal 可执行但宿主未接受的绝对首词。
+源码静态检查不能替代宿主结果；重新编译 `.zsc`、重新运行 GitHub Actions 并在同一 M4 /
+ZBrush 2026.1.2 上确认启动、状态、退出和重启前，本项保持 Retest，Gate P3 仍未完全满足。
 
 按 2026-08-25 用户决定，除已完成的 Windows 2026.2.1.1 启动/退出/重启生命周期外，
 其余 Gate P3 实机测试统一延期到当前开发结束，并交由其他测试人员执行。延期不改变 Gate

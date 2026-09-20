@@ -222,8 +222,10 @@ Windows 宿主命令不得弹出控制台窗口，错误通过状态投影返回
 `webbrowser` 的原生系统 URL handler。macOS ZBrush 2026.1.2 实机先后确认，以带引号的
 sidecar 绝对路径作为 `ShellExecute` 首词，以及改由 `/usr/bin/env` 间接启动，均不会创建
 sidecar 进程；同一已安装二进制在 Terminal 手动运行正常。因此 macOS 包必须把 sidecar
-放入后台 `.app` bundle，并由系统自带的 `/usr/bin/open -n -g <bundle> --args ...` 通过
-Launch Services 启动。`-n` 保证每次短生命周期 CLI 命令均创建新实例，`-g` 避免抢占前台；
+放入后台 `.app` bundle，并按 ZScript `ShellExecute` 的 macOS 命令形式使用
+`open -n -g <bundle> --args ...` 通过 Launch Services 启动。`-n` 保证每次短生命周期 CLI
+命令均创建新实例，`-g` 避免抢占前台；不得把经 Terminal 验证的 `/usr/bin/open` 绝对路径
+直接推断为宿主可接受的命令首词。
 该适配不引入脚本或用户运行时依赖，也不改变 Windows 启动语义。开发包可以使用 ad-hoc
 签名，发布包仍必须对完整 bundle 使用 Developer ID 签名并完成公证。
 
