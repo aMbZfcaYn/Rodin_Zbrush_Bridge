@@ -67,7 +67,16 @@ async fn start_with_config(
     });
     for _ in 0..200 {
         if let Ok(descriptor) = read_descriptor(&root) {
-            return (descriptor, task);
+            if send_control(
+                &descriptor,
+                &json!({"command":"health"}),
+                Duration::from_millis(100),
+            )
+            .await
+            .is_ok()
+            {
+                return (descriptor, task);
+            }
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
