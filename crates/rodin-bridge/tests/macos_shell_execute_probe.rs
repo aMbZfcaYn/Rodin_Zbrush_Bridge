@@ -79,6 +79,7 @@ fn probe_covers_the_mac_shell_execute_command_matrix() {
         "\"open \"",
         "\"/usr/bin/open -n -g \"",
         "open -n -b com.rodin.zbrush.bridge.sidecar",
+        "open_bundle_id_session=",
         "\"/usr/bin/env \"",
         "shell-probe",
         "host/status/error.txt",
@@ -87,7 +88,7 @@ fn probe_covers_the_mac_shell_execute_command_matrix() {
     }
 
     assert_eq!(source.matches("[ShellExecute,").count(), 2);
-    assert_eq!(source.matches("[RoutineCall,SELaunch,").count(), 7);
+    assert_eq!(source.matches("[RoutineCall,SELaunch,").count(), 8);
     assert!(source.contains("[If,commandLength<255,"));
     assert!(!source.contains("sh -c"));
     assert!(!source.contains("osascript"));
@@ -110,7 +111,7 @@ fn probe_routines_are_complete_and_case_insensitively_unique() {
         collisions.is_empty(),
         "case-insensitive variable/routine collisions: {collisions:?}"
     );
-    assert_eq!(source.matches("[IButton,\"").count(), 11);
+    assert_eq!(source.matches("[IButton,\"").count(), 12);
 }
 
 #[test]

@@ -96,7 +96,8 @@ Python、timer 和安装目录 runtime 写入。host 单测覆盖旧 ZScript 尾
   网页唤醒仍需用户复测，因此宿主项当前继续记录为 Retest，不能标记为 Pass。
 - 随后的启动实测确认：Windows ZBrush 2026.2.1 会把首字符为双引号的 sidecar 完整命令直接
   判为 unavailable，且不会创建进程或错误投影。Windows 启动分支已恢复此前实机可执行的
-  未加首引号形式；macOS 继续保留独立引用分支，尚未实机验证。
+  未加首引号形式。此处当时未验证的 macOS 分支，后来已由 M4 / ZBrush 2026.1.2 分层探针
+  收敛为 bundle identifier adapter；后续证据见本节末尾及 `docs/PHASE3_EVIDENCE.md`。
 - 当前保留的 session `4408` 进一步确认 Generate 未创建 SID 的直接原因：ZScript 面板已有
   一张图片，但 staging 仍为 `text_to=1` 且 prompt 为空。启动时 `RBSetInputMode,1` 的 Routine
   输入在 ZBrush 2026.2.1 中发生了歧义取值；Phase 4 UI setter 已按 Maxon 官方建议显式使用
@@ -114,9 +115,10 @@ Python、timer 和安装目录 runtime 写入。host 单测覆盖旧 ZScript 尾
   prompt staging 被写成单个 NUL，且 sidecar 把公开任务顶层 `prompt` 固定为空。修正版不再
   写 prompt 终止 NUL，并保证顶层 `prompt` 与 `config.text` 一致；fixture、host 单测和真实
   loopback fetch 测试覆盖该链路。新的 `.zsc` 与 sidecar 尚待实机重新部署复测，当前保持 Retest。
-- macOS universal2、签名、公证及 ZBrush 2022-2026.x 兼容矩阵未在本阶段执行。源码层面仅
-  Windows target 设置 GUI subsystem；macOS 的无扩展名 sidecar 路径与系统 URL handler 分支
-  保持不变，因此记录为“可拓展、未实机验证”，不声明 macOS 已通过。
+- macOS universal2、Developer ID、公证及 ZBrush 2022-2026.x 兼容矩阵未在本阶段关闭。
+  后续 M4 / ZBrush 2026.1.2 探针已确认 bundle identifier 启动 adapter，但签名 RC、完整
+  ensure/status/shutdown/restart、干净账户及多版本 Launch Services 选择仍待验证，不能据此
+  声明 macOS Gate 已通过。
 
 ## 5. 变更边界
 

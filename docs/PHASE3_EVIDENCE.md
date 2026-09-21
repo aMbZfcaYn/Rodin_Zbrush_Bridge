@@ -179,11 +179,22 @@ ZBrush 2026.1.2 上确认启动、状态、退出和重启前，本项保持 Ret
 后续完整分层测试确认：直接二进制、Terminal `open <bundle> --args ...`、`open -n -g`、
 签名、quarantine、universal2 架构和 session 状态投影均正常；只有从 ZBrush 发起时没有
 进程、ready/error/crash 投影，相关计数均为零。为在修改生产 adapter 前取得宿主能力证据，
-仓库新增独立手动探针 `tests/manual/macos-shell-execute-probe/`。它逐项测试绝对 `touch`、
-简单 `open <target>`、当前 modern session 形式、显式 root、绝对 `/usr/bin/open -n -g`、
-bundle identifier、`/usr/bin/env` 和首词带引号的直接二进制。sidecar 测试使用故意未知的
-`shell-probe` 命令，只写固定去敏错误 marker 后退出，不启动 daemon 或修改任务。该探针
-仍待 M4 / ZBrush 2026.1.2 实机执行；在记录结果前不选择新 adapter，也不改变 Gate P3。
+仓库新增独立手动探针 `tests/manual/macos-shell-execute-probe/`。首轮 M4 / ZBrush 2026.1.2
+实测中，绝对 `touch` 和简单 `open <target>` 成功，TextEdit 实际打开；所有包含 sidecar
+文件系统路径的 bundle/二进制形式均失败且命令长度低于 255，只有 bundle identifier 加
+显式 root 成功写出 marker。这把候选 adapter 收敛为不含 app 绝对路径的 `open -n -b`。
+探针进一步增加 bundle identifier 加正式 `--host-version --session` 的组合，用于验证官方
+session root 推导。sidecar 测试继续使用故意未知的 `shell-probe` 命令，只写固定去敏错误
+marker 后退出，不启动 daemon 或修改任务。用户在同一 M4 / ZBrush 2026.1.2 实机确认
+`open_bundle_id=1` 和 `open_bundle_id_session=1`；显式 root 与正式 session 两种 marker 均真实
+写出。因此生产 adapter 已按该证据改为
+`open -n -b com.rodin.zbrush.bridge.sidecar --args ...`，并把诊断标识改为
+`adapter=macos-bundle-id`。2026-09-21 已由 Windows ZBrush 2026.1.2 成功加载该 ASCII/CRLF
+源码并重新生成仓库 `.zsc`；这只证明编译完成，不是 macOS 宿主证据。下一步仍须通过 Actions
+生成 Developer ID 签名且已公证的 universal2 RC，并在同一 M4 宿主复测
+ensure/status/shutdown/restart。bundle ID 还依赖 Launch Services 登记；全新账户及多个 ZBrush
+版本含同标识副本时的选择结果尚未验证，因此本证据只关闭 adapter 候选选择，不关闭 Gate
+P3/P7。
 
 按 2026-08-25 用户决定，除已完成的 Windows 2026.2.1.1 启动/退出/重启生命周期外，
 其余 Gate P3 实机测试统一延期到当前开发结束，并交由其他测试人员执行。延期不改变 Gate

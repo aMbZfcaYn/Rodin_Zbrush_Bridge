@@ -1,0 +1,183 @@
+name: Build notarized macOS release candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: Numeric bundle version, for example 0.1.0
+        required: true
+        default: 0.0.0
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.98.0"
+
+jobs:
+  build-slices:
+    name: Build ${{ matrix.arch }} release slice
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: x86_64
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt --component clippy
+          rustup default "$RUST_TOOLCHAIN"
+          rustup target add "${{ matrix.target }}"
+
+      - name: Record build environment
+        run: |
+          uname -a
+          rustc -vV
+          cargo -vV
+          xcodebuild -version
+          rustc --print=deployment-target --target "${{ matrix.target }}"
+
+      - name: Check formatting
+        if: matrix.arch == 'arm64'
+        run: cargo fmt --all --check
+
+      - name: Run Clippy
+        run: cargo clippy --locked --workspace --all-targets --target "${{ matrix.target }}" -- -D warnings
+
+      - name: Run native tests
+        run: cargo test --locked --workspace --target "${{ matrix.target }}"
+
+      - name: Build release slice
+        run: cargo build --locked --release --target "${{ matrix.target }}" --bin rodin-bridge
+
+      - name: Stage release slice
+        run: |
+          mkdir -p "artifacts/${{ matrix.arch }}"
+          cp "target/${{ matrix.target }}/release/rodin-bridge" \
+            "artifacts/${{ matrix.arch }}/rodin-bridge-${{ matrix.arch }}"
+          chmod 755 "artifacts/${{ matrix.arch }}/rodin-bridge-${{ matrix.arch }}"
+          file "artifacts/${{ matrix.arch }}/rodin-bridge-${{ matrix.arch }}"
+
+      - name: Upload release slice
+        uses: actions/upload-artifact@v4
+        with:
+          name: notarized-rodin-bridge-${{ matrix.arch }}
+          path: artifacts/${{ matrix.arch }}/rodin-bridge-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 7
+
+  sign-and-notarize:
+    name: Sign and notarize universal2 release candidate
+    needs: build-slices
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download release slices
+        uses: actions/download-artifact@v4
+        with:
+          pattern: notarized-rodin-bridge-*
+          path: artifacts/slices
+          merge-multiple: true
+
+      - name: Import Developer ID and notarization credentials
+        env:
+          APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          : "${APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64:?missing Developer ID Application P12 secret}"
+          : "${APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD:?missing P12 password secret}"
+          : "${APPLE_ID:?missing Apple Account secret}"
+          : "${APPLE_APP_SPECIFIC_PASSWORD:?missing app-specific password secret}"
+          : "${APPLE_TEAM_ID:?missing Apple Developer team ID secret}"
+          certificate_path="$RUNNER_TEMP/rodin-developer-id.p12"
+          keychain_path="$RUNNER_TEMP/rodin-signing.keychain-db"
+          keychain_password="$(uuidgen)$(uuidgen)"
+          notary_profile="rodin-notary-${GITHUB_RUN_ID}"
+
+          printf '%s' "$APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64" | /usr/bin/base64 -D >"$certificate_path"
+          security create-keychain -p "$keychain_password" "$keychain_path"
+          security set-keychain-settings -lut 3600 "$keychain_path"
+          security unlock-keychain -p "$keychain_password" "$keychain_path"
+          security import "$certificate_path" -k "$keychain_path" \
+            -P "$APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$keychain_password" "$keychain_path"
+
+          signing_identity="$(security find-identity -v -p codesigning "$keychain_path" \
+            | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -n 1)"
+          if [[ -z "$signing_identity" ]]; then
+            echo "Developer ID Application identity was not found in the imported certificate" >&2
+            exit 1
+          fi
+
+          xcrun notarytool store-credentials "$notary_profile" \
+            --keychain "$keychain_path" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_SPECIFIC_PASSWORD"
+
+          echo "SIGNING_IDENTITY=$signing_identity" >>"$GITHUB_ENV"
+          echo "SIGNING_KEYCHAIN=$keychain_path" >>"$GITHUB_ENV"
+          echo "NOTARY_KEYCHAIN_PROFILE=$notary_profile" >>"$GITHUB_ENV"
+          echo "NOTARY_KEYCHAIN_PATH=$keychain_path" >>"$GITHUB_ENV"
+
+      - name: Assemble, sign, notarize, and verify package
+        run: |
+          chmod +x packaging/macos/build-notarized-package.sh
+          packaging/macos/build-notarized-package.sh \
+            artifacts/slices/rodin-bridge-arm64 \
+            artifacts/slices/rodin-bridge-x86_64 \
+            plugin/zscript/RodinBridge.zsc \
+            artifacts/output \
+            "${{ inputs.release_version }}" \
+            "${{ github.run_number }}"
+
+      - name: Upload notarized release candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: RodinBridge-macOS-notarized-rc-${{ github.sha }}
+          path: |
+            artifacts/output/RodinBridge-macOS-notarized-rc.zip
+            artifacts/output/SHA256SUMS.txt
+            artifacts/output/build-info.txt
+            artifacts/output/notary-result.json
+            artifacts/output/notary-log.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload notarization diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: RodinBridge-macOS-notarization-failure-${{ github.sha }}
+          path: |
+            artifacts/output/notary-result.json
+            artifacts/output/notary-log.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Remove temporary signing keychain
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/rodin-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/rodin-developer-id.p12"

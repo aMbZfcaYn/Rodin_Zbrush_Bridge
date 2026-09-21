@@ -12,6 +12,8 @@
 [VarDef,seAssetRoot,""]
 [VarDef,seModernSession,[StrMerge,"shellprobe-",seSession,"-current"]]
 [VarDef,seModernMarker,""]
+[VarDef,seBundleSession,[StrMerge,"shellprobe-",seSession,"-bundle"]]
+[VarDef,seBundleSessionMarker,""]
 [VarDef,seTouchMarker,[StrMerge,"/tmp/rodin-se-",seSession,"-touch.txt"]]
 [VarDef,seRootOpen,[StrMerge,"/tmp/rodin-se-",seSession,"-open"]]
 [VarDef,seRootAbsolute,[StrMerge,"/tmp/rodin-se-",seSession,"-absolute"]]
@@ -29,6 +31,7 @@
 [VarDef,seOpenLength,0]
 [VarDef,seAbsoluteLength,0]
 [VarDef,seBundleIdLength,0]
+[VarDef,seBundleSessionLength,0]
 [VarDef,seEnvLength,0]
 [VarDef,seQuotedLength,0]
 
@@ -38,9 +41,11 @@
     [If,installDataLength>installSuffixLength,
         [VarSet,seAssetRoot,[StrExtract,seInstallData,0,(installDataLength-installSuffixLength-1)]]
         [VarSet,seModernMarker,[StrMerge,seAssetRoot,"PluginData/RodinBridge/sessions/",seModernSession,"/host/status/error.txt"]]
+        [VarSet,seBundleSessionMarker,[StrMerge,seAssetRoot,"PluginData/RodinBridge/sessions/",seBundleSession,"/host/status/error.txt"]]
     ,
         [VarSet,seAssetRoot,""]
         [VarSet,seModernMarker,""]
+        [VarSet,seBundleSessionMarker,""]
     ]
 ]
 
@@ -99,6 +104,18 @@
     [RoutineCall,SELaunch,command,seMarkerBundleId,seBundleIdLength]
 ]
 
+[RoutineDef,SERunBundleIdSession,
+    [RoutineCall,SEResolveModernMarker]
+    [If,[StrLength,seBundleSessionMarker],
+        [VarSet,argsA,[StrMerge,"open -n -b com.rodin.zbrush.bridge.sidecar --args --host-version ",seQuote,seVersion,seQuote]]
+        [VarSet,argsB,[StrMerge," --session ",seQuote,seBundleSession,seQuote," shell-probe"]]
+        [VarSet,command,[StrMerge,argsA,argsB]]
+        [RoutineCall,SELaunch,command,seBundleSessionMarker,seBundleSessionLength]
+    ,
+        [Note,"The probe is not beside the standard RodinBridgeData installation.",,3]
+    ]
+]
+
 [RoutineDef,SERunEnvBinary,
     [VarSet,argsA,[StrMerge,"/usr/bin/env ",seQuote,seBinary,seQuote," --root ",seQuote,seRootEnv,seQuote]]
     [VarSet,argsB,[StrMerge," --host-version ",seQuote,"2026.0.1",seQuote," shell-probe"]]
@@ -120,6 +137,7 @@
     [If,[FileExists,seMarkerOpen],[FileDelete,seMarkerOpen]]
     [If,[FileExists,seMarkerAbsolute],[FileDelete,seMarkerAbsolute]]
     [If,[FileExists,seMarkerBundleId],[FileDelete,seMarkerBundleId]]
+    [If,[StrLength,seBundleSessionMarker],[If,[FileExists,seBundleSessionMarker],[FileDelete,seBundleSessionMarker]]]
     [If,[FileExists,seMarkerEnv],[FileDelete,seMarkerEnv]]
     [If,[FileExists,seMarkerQuoted],[FileDelete,seMarkerQuoted]]
     [VarSet,seTextEditRequested,0]
@@ -128,6 +146,7 @@
     [VarSet,seOpenLength,0]
     [VarSet,seAbsoluteLength,0]
     [VarSet,seBundleIdLength,0]
+    [VarSet,seBundleSessionLength,0]
     [VarSet,seEnvLength,0]
     [VarSet,seQuotedLength,0]
     [NoteBar,"ShellExecute probe results reset."]
@@ -144,12 +163,15 @@
 [RoutineDef,SECheckResults,
     [RoutineCall,SEResolveModernMarker]
     [VarSet,currentResult,0]
+    [VarSet,bundleSessionResult,0]
     [If,[StrLength,seModernMarker],[VarSet,currentResult,[FileExists,seModernMarker]]]
+    [If,[StrLength,seBundleSessionMarker],[VarSet,bundleSessionResult,[FileExists,seBundleSessionMarker]]]
     [VarSet,lineA,[StrMerge,"touch_absolute=",[FileExists,seTouchMarker]," len=",seTouchLength,seNewline,"textedit_requested=",seTextEditRequested,seNewline]]
     [VarSet,lineB,[StrMerge,"open_current_session=",currentResult," len=",seCurrentLength,seNewline,"open_explicit_root=",[FileExists,seMarkerOpen]," len=",seOpenLength,seNewline]]
     [VarSet,lineC,[StrMerge,"open_absolute_new=",[FileExists,seMarkerAbsolute]," len=",seAbsoluteLength,seNewline,"open_bundle_id=",[FileExists,seMarkerBundleId]," len=",seBundleIdLength,seNewline]]
-    [VarSet,lineD,[StrMerge,"env_binary=",[FileExists,seMarkerEnv]," len=",seEnvLength,seNewline,"quoted_binary=",[FileExists,seMarkerQuoted]," len=",seQuotedLength]]
-    [Note,[StrMerge,lineA,lineB,lineC,lineD],,8]
+    [VarSet,lineD,[StrMerge,"open_bundle_id_session=",bundleSessionResult," len=",seBundleSessionLength,seNewline,"env_binary=",[FileExists,seMarkerEnv]," len=",seEnvLength,seNewline]]
+    [VarSet,lineE,[StrMerge,"quoted_binary=",[FileExists,seMarkerQuoted]," len=",seQuotedLength]]
+    [Note,[StrMerge,lineA,lineB,lineC,lineD,lineE],,9]
 ]
 
 [ISubPalette,"ZPlugin:Rodin Shell Probe"]
@@ -161,8 +183,9 @@
 [IButton,"ZPlugin:Rodin Shell Probe:4 Open Explicit Root","Test open with an app path and explicit root",[RoutineCall,SERunOpenRoot],,1]
 [IButton,"ZPlugin:Rodin Shell Probe:5 Absolute Open New","Test /usr/bin/open with a forced new background instance",[RoutineCall,SERunAbsoluteOpen],,1]
 [IButton,"ZPlugin:Rodin Shell Probe:6 Open Bundle ID","Test open by bundle identifier without an app path",[RoutineCall,SERunBundleId],,1]
-[IButton,"ZPlugin:Rodin Shell Probe:7 Env Binary","Test direct binary launch through /usr/bin/env",[RoutineCall,SERunEnvBinary],,1]
-[IButton,"ZPlugin:Rodin Shell Probe:8 Quoted Binary","Test a quoted binary as the first command token",[RoutineCall,SERunQuotedBinary],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:7 Bundle ID Session","Test the candidate bundle-ID adapter with modern session arguments",[RoutineCall,SERunBundleIdSession],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:8 Env Binary","Test direct binary launch through /usr/bin/env",[RoutineCall,SERunEnvBinary],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:9 Quoted Binary","Test a quoted binary as the first command token",[RoutineCall,SERunQuotedBinary],,1]
 [IButton,"ZPlugin:Rodin Shell Probe:Check Results","Show marker results and command lengths",[RoutineCall,SECheckResults],,1]
 
 [RoutineCall,SEResolveModernMarker]

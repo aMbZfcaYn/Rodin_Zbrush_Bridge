@@ -395,6 +395,11 @@ rodin-bridge --root <absolute-session-root> --host-version <version> <command>
 `ZPLUGINDATA_RodinBridge/sessions/<session>/` 逐字对应。这样可以避免 ZScript
 `StrMerge` 的 255 字符上限截断包含两条绝对路径的命令。
 
+macOS ZScript 通过经 M4 / ZBrush 2026.1.2 实机验证的 Launch Services adapter
+`open -n -b com.rodin.zbrush.bridge.sidecar --args` 传递上述 CLI 参数。bundle identifier
+只负责定位已登记的只读安装副本，不改变 session、root 或控制协议语义。安装流程必须确保
+Launch Services 解析到当前安装的 bundle；不得在运行时回退到不受信任路径或扫描任意 app。
+
 ZScript 应优先对包含文件名的完整 `ZPLUGINDATA_RodinBridge/...` 路径执行
 `FileNameResolvePath`。若当前 2026.1+ 宿主仍无法以该路径看到 sidecar 已发布的
 `bridge.txt`，允许从已验证的标准只读安装位置

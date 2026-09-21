@@ -222,13 +222,19 @@ Windows 宿主命令不得弹出控制台窗口，错误通过状态投影返回
 `webbrowser` 的原生系统 URL handler。macOS ZBrush 2026.1.2 实机先后确认，以带引号的
 sidecar 绝对路径作为 `ShellExecute` 首词，以及改由 `/usr/bin/env` 间接启动，均不会创建
 sidecar 进程；同一已安装二进制在 Terminal 手动运行正常。因此 macOS 包必须把 sidecar
-放入后台 `.app` bundle，并按 ZScript `ShellExecute` 的 macOS 命令形式使用
-`open <bundle> --args ...` 通过 Launch Services 启动。M4 / ZBrush 2026.1.2 的启动诊断确认
-宿主进入并返回了带 `-n -g` 的 `ShellExecute`，但没有创建进程或 ready marker，因此宿主命令
-保持为 Maxon 文档示例的最小 `open <target>` 形式；不得把经 Terminal 验证的
-`/usr/bin/open -n -g` 绝对命令直接推断为宿主可接受的调用。
-该适配不引入脚本或用户运行时依赖，也不改变 Windows 启动语义。开发包可以使用 ad-hoc
-签名，发布包仍必须对完整 bundle 使用 Developer ID 签名并完成公证。
+放入后台 `.app` bundle。M4 / ZBrush 2026.1.2 的分层探针进一步确认，宿主能够执行绝对
+`touch` 和简单 `open <target>`，但凡命令通过文件系统路径引用位于含空格目录中的 sidecar
+bundle 或内部二进制均不会到达 sidecar；改用 bundle identifier 后，显式 root 和正式
+`--host-version --session` 两种形式都能真实写出 sidecar marker。macOS adapter 因此固定为
+`open -n -b com.rodin.zbrush.bridge.sidecar --args ...`，禁止回退到未经该宿主验证的 app
+绝对路径、`/usr/bin/open`、`/usr/bin/env` 或直接二进制形式。
+
+bundle identifier 启动依赖 Launch Services 已登记正确的安装副本。开发 ZIP 必须在安装说明
+中提供登记和验证步骤；正式安装器必须在安装阶段登记并验证解析结果，且要处理多个 ZBrush
+安装包含同 bundle identifier 副本时的选择语义。在全新 macOS 用户账户和多版本并存测试
+通过前，公证 ZIP 只能称为 release candidate，不能据此关闭安装 Gate。该适配不引入脚本或
+用户运行时依赖，也不改变 Windows 启动语义。开发包可以使用 ad-hoc 签名；候选发布包必须
+对完整 bundle 使用 Developer ID Application、hardened runtime、安全时间戳、公证和 staple。
 
 ### 4.3 私有控制通道
 

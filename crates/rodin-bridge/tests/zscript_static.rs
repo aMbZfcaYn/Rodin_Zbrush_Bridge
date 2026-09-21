@@ -676,14 +676,18 @@ fn sidecar_launch_stays_below_the_zscript_command_limit() {
         .contains("[VarSet,argsA,[StrMerge,rbSidecar,\" --root \",quote,rbSessionRoot,quote]]"));
     assert!(routine.contains("[If,rbOS==0,"));
     assert!(routine.contains(
-        "[VarSet,argsA,[StrMerge,\"open \",quote,rbSidecarApp,quote,\" --args --host-version \",quote,rbVersion,quote]]"
+        "[VarSet,argsA,[StrMerge,\"open -n -b com.rodin.zbrush.bridge.sidecar --args --host-version \",quote,rbVersion,quote]]"
     ));
     assert!(routine.contains(
-        "[VarSet,argsA,[StrMerge,\"open \",quote,rbSidecarApp,quote,\" --args --root \",quote,rbSessionRoot,quote]]"
+        "[VarSet,argsA,[StrMerge,\"open -n -b com.rodin.zbrush.bridge.sidecar --args --root \",quote,rbSessionRoot,quote]]"
     ));
-    assert_eq!(routine.matches("\"open \"").count(), 2);
-    assert_eq!(routine.matches("\" --args ").count(), 2);
-    assert!(!routine.contains("open -n"));
+    assert_eq!(
+        routine
+            .matches("open -n -b com.rodin.zbrush.bridge.sidecar")
+            .count(),
+        2
+    );
+    assert_eq!(routine.matches(" --args ").count(), 2);
     assert!(!routine.contains("open -g"));
     assert!(!routine.contains("/usr/bin/env"));
     assert!(!routine.contains("/usr/bin/open"));
@@ -693,7 +697,7 @@ fn sidecar_launch_stays_below_the_zscript_command_limit() {
         .contains("[VarSet,rbSidecar,[StrMerge,rbSidecarApp,\"/Contents/MacOS/rodin-bridge\"]]"));
     assert_eq!(routine.matches("\" --session \"").count(), 1);
     assert_eq!(routine.matches("\" --root \"").count(), 1);
-    assert_eq!(routine.matches("\" --args --root \"").count(), 1);
+    assert_eq!(routine.matches("--args --root ").count(), 1);
     assert!(routine.find("\" --session \"").unwrap() < routine.find("\" --root \"").unwrap());
     assert!(routine.contains("[VarSet,rbLaunchCommandLength,[StrLength,command]]"));
     assert!(routine.contains("[If,rbLaunchCommandLength<255,"));

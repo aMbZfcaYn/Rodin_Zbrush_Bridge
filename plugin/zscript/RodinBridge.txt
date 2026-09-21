@@ -121,7 +121,7 @@
         [VarSet,rbLaunchAdapter,"windows-direct"]
         [VarSet,rbLaunchBundleInfoVisible,0]
     ,
-        [VarSet,rbLaunchAdapter,"macos-open"]
+        [VarSet,rbLaunchAdapter,"macos-bundle-id"]
         [VarSet,rbLaunchBundleInfoVisible,[FileExists,rbSidecarInfo]]
     ]
     [VarSet,rbLaunchBinaryVisible,[FileExists,rbSidecar]]
@@ -131,14 +131,14 @@
             [If,rbOS==0,
                 [VarSet,argsA,[StrMerge,rbSidecar," --host-version ",quote,rbVersion,quote]]
             ,
-                [VarSet,argsA,[StrMerge,"open ",quote,rbSidecarApp,quote," --args --host-version ",quote,rbVersion,quote]]
+                [VarSet,argsA,[StrMerge,"open -n -b com.rodin.zbrush.bridge.sidecar --args --host-version ",quote,rbVersion,quote]]
             ]
             [VarSet,argsB,[StrMerge," --session ",quote,rbSession,quote," ",commandName]]
         ,
             [If,rbOS==0,
                 [VarSet,argsA,[StrMerge,rbSidecar," --root ",quote,rbSessionRoot,quote]]
             ,
-                [VarSet,argsA,[StrMerge,"open ",quote,rbSidecarApp,quote," --args --root ",quote,rbSessionRoot,quote]]
+                [VarSet,argsA,[StrMerge,"open -n -b com.rodin.zbrush.bridge.sidecar --args --root ",quote,rbSessionRoot,quote]]
             ]
             [VarSet,argsB,[StrMerge," --host-version ",quote,rbVersion,quote," ",commandName]]
         ]
@@ -1027,7 +1027,7 @@
         [VarSet,rbLaunchAdapter,"windows-direct"]
         [VarSet,rbLaunchBundleInfoVisible,0]
     ,
-        [VarSet,rbLaunchAdapter,"macos-open"]
+        [VarSet,rbLaunchAdapter,"macos-bundle-id"]
         [VarSet,rbLaunchBundleInfoVisible,[FileExists,rbSidecarInfo]]
     ]
     [VarSet,readyMarker,[StrMerge,rbSessionRoot,"host/status/bridge.txt"]]

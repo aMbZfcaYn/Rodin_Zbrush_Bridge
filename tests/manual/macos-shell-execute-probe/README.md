@@ -43,10 +43,10 @@ Rodin Bridge 面板隔离，不修改数据库、任务或安装文件，也不�
    `host_version` 的实际数字格式由 ZBrush 决定，不要求逐字等于示例，但必须代表 2026.1.2。
 
 2. 点击 `Reset Results`。
-3. 从 `1 Absolute Touch` 到 `8 Quoted Binary` 按顺序逐个点击。每次点击后等待至少两秒，
+3. 从 `1 Absolute Touch` 到 `9 Quoted Binary` 按顺序逐个点击。每次点击后等待至少两秒，
    再点击下一项。不要连续快速点击。
 4. `2 Open TextEdit` 没有 marker；单独记录 TextEdit 是否出现在前台或 Dock。
-5. 全部完成后等待两秒，点击 `Check Results`，拍摄或抄录完整八行结果。
+5. 全部完成后等待两秒，点击 `Check Results`，拍摄或抄录完整九行结果。
 
 `len=0` 表示该项未执行。所有非零长度都必须小于 255；脚本会拒绝提交更长的命令。
 
@@ -59,7 +59,8 @@ Rodin Bridge 面板隔离，不修改数据库、任务或安装文件，也不�
 | `open_current_session` | 正式插件当前的 `open <bundle> --args --host-version --session` 形式 |
 | `open_explicit_root` | 保留 bundle 路径和参数，但移除 modern session root 推导 |
 | `open_absolute_new` | Terminal 已验证的 `/usr/bin/open -n -g` 是否被 ZBrush 接受 |
-| `open_bundle_id` | 不传含空格 app 路径、改由 bundle identifier 定位是否工作 |
+| `open_bundle_id` | 不传含空格 app 路径、以 bundle identifier 加显式 root 定位是否工作 |
+| `open_bundle_id_session` | bundle identifier 加正式 `--host-version --session` 参数和官方 session root 推导是否工作 |
 | `env_binary` | `/usr/bin/env` 能否间接启动含空格路径的内部二进制 |
 | `quoted_binary` | ZBrush 是否接受首字符为双引号的完整二进制命令 |
 
@@ -69,7 +70,10 @@ Rodin Bridge 面板隔离，不修改数据库、任务或安装文件，也不�
 - `touch_absolute=1`、TextEdit 可见，但所有 sidecar 项为 `0`：问题集中在 bundle/二进制目标
   或 ZBrush 对长命令的处理。
 - `open_explicit_root=1`、`open_current_session=0`：`--session` 参数或 modern root 推导存在差异。
-- `open_bundle_id=1`：可以采用不包含 app 绝对路径的 bundle-ID adapter 候选方案。
+- `open_bundle_id=1`、`open_bundle_id_session=0`：bundle-ID 启动可用，但 modern session 参数或
+  官方 session root 推导仍有差异。
+- `open_bundle_id_session=1`：生产所需的 bundle-ID modern-session adapter 已真实到达
+  sidecar；仍需单独验证全新安装时 Launch Services 的 bundle 注册行为。
 - `env_binary=1`：可以采用 `/usr/bin/env` 直接二进制 adapter 候选方案。
 - 只有 `open_absolute_new=1`：ZBrush 需要绝对 `open` 路径或强制新实例选项。
 - 任一 sidecar 项为 `1`：该命令已真实到达 sidecar，不是仅有 `ShellExecute` 返回。
