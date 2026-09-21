@@ -14,3 +14,5 @@ indent_size = 2
 [plugin/zscript/*.txt]
 end_of_line = crlf
 
+[tests/manual/macos-shell-execute-probe/*.txt]
+end_of_line = crlf

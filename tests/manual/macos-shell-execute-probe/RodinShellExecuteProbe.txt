@@ -1,0 +1,168 @@
+// Standalone macOS ShellExecute probe. Copy beside RodinBridge.zsc before loading.
+
+[VarDef,seVersion,[ZBrushInfo,0]]
+[VarDef,seOS,[ZBrushInfo,6]]
+[VarDef,seSession,[ZBrushInfo,7]]
+[VarDef,seInstallData,[FileNameResolvePath,"RodinBridgeData/"]]
+[VarDef,seApp,[StrMerge,seInstallData,"bin/RodinBridgeSidecar.app"]]
+[VarDef,seInfo,[StrMerge,seApp,"/Contents/Info.plist"]]
+[VarDef,seBinary,[StrMerge,seApp,"/Contents/MacOS/rodin-bridge"]]
+[VarDef,seQuote,[StrFromAsc,34]]
+[VarDef,seNewline,[StrFromAsc,10]]
+[VarDef,seAssetRoot,""]
+[VarDef,seModernSession,[StrMerge,"shellprobe-",seSession,"-current"]]
+[VarDef,seModernMarker,""]
+[VarDef,seTouchMarker,[StrMerge,"/tmp/rodin-se-",seSession,"-touch.txt"]]
+[VarDef,seRootOpen,[StrMerge,"/tmp/rodin-se-",seSession,"-open"]]
+[VarDef,seRootAbsolute,[StrMerge,"/tmp/rodin-se-",seSession,"-absolute"]]
+[VarDef,seRootBundleId,[StrMerge,"/tmp/rodin-se-",seSession,"-bundle-id"]]
+[VarDef,seRootEnv,[StrMerge,"/tmp/rodin-se-",seSession,"-env"]]
+[VarDef,seRootQuoted,[StrMerge,"/tmp/rodin-se-",seSession,"-quoted"]]
+[VarDef,seMarkerOpen,[StrMerge,seRootOpen,"/host/status/error.txt"]]
+[VarDef,seMarkerAbsolute,[StrMerge,seRootAbsolute,"/host/status/error.txt"]]
+[VarDef,seMarkerBundleId,[StrMerge,seRootBundleId,"/host/status/error.txt"]]
+[VarDef,seMarkerEnv,[StrMerge,seRootEnv,"/host/status/error.txt"]]
+[VarDef,seMarkerQuoted,[StrMerge,seRootQuoted,"/host/status/error.txt"]]
+[VarDef,seTextEditRequested,0]
+[VarDef,seTouchLength,0]
+[VarDef,seCurrentLength,0]
+[VarDef,seOpenLength,0]
+[VarDef,seAbsoluteLength,0]
+[VarDef,seBundleIdLength,0]
+[VarDef,seEnvLength,0]
+[VarDef,seQuotedLength,0]
+
+[RoutineDef,SEResolveModernMarker,
+    [VarSet,installSuffixLength,[StrLength,"ZStartup/ZPlugs64/RodinBridgeData/"]]
+    [VarSet,installDataLength,[StrLength,seInstallData]]
+    [If,installDataLength>installSuffixLength,
+        [VarSet,seAssetRoot,[StrExtract,seInstallData,0,(installDataLength-installSuffixLength-1)]]
+        [VarSet,seModernMarker,[StrMerge,seAssetRoot,"PluginData/RodinBridge/sessions/",seModernSession,"/host/status/error.txt"]]
+    ,
+        [VarSet,seAssetRoot,""]
+        [VarSet,seModernMarker,""]
+    ]
+]
+
+[RoutineDef,SELaunch,
+    [If,[FileExists,markerPath],[FileDelete,markerPath]]
+    [VarSet,commandLength,[StrLength,commandText]]
+    [If,commandLength<255,
+        [ShellExecute,commandText]
+        [NoteBar,[StrMerge,"Probe submitted; command length ",commandLength,". Wait two seconds, then check results."]]
+    ,
+        [Note,[StrMerge,"Probe command is too long: ",commandLength],,3]
+    ]
+,commandText,markerPath,commandLength]
+
+[RoutineDef,SERunTouch,
+    [VarSet,command,[StrMerge,"/usr/bin/touch ",seQuote,seTouchMarker,seQuote]]
+    [RoutineCall,SELaunch,command,seTouchMarker,seTouchLength]
+]
+
+[RoutineDef,SERunTextEdit,
+    [VarSet,seTextEditRequested,1]
+    [ShellExecute,"open /System/Applications/TextEdit.app"]
+    [NoteBar,"TextEdit request returned. Record whether TextEdit became visible."]
+]
+
+[RoutineDef,SERunCurrent,
+    [RoutineCall,SEResolveModernMarker]
+    [If,[StrLength,seModernMarker],
+        [VarSet,argsA,[StrMerge,"open ",seQuote,seApp,seQuote," --args --host-version ",seQuote,seVersion,seQuote]]
+        [VarSet,argsB,[StrMerge," --session ",seQuote,seModernSession,seQuote," shell-probe"]]
+        [VarSet,command,[StrMerge,argsA,argsB]]
+        [RoutineCall,SELaunch,command,seModernMarker,seCurrentLength]
+    ,
+        [Note,"The probe is not beside the standard RodinBridgeData installation.",,3]
+    ]
+]
+
+[RoutineDef,SERunOpenRoot,
+    [VarSet,argsA,[StrMerge,"open ",seQuote,seApp,seQuote," --args --root ",seQuote,seRootOpen,seQuote]]
+    [VarSet,argsB,[StrMerge," --host-version ",seQuote,"2026.0.1",seQuote," shell-probe"]]
+    [VarSet,command,[StrMerge,argsA,argsB]]
+    [RoutineCall,SELaunch,command,seMarkerOpen,seOpenLength]
+]
+
+[RoutineDef,SERunAbsoluteOpen,
+    [VarSet,argsA,[StrMerge,"/usr/bin/open -n -g ",seQuote,seApp,seQuote," --args --root ",seQuote,seRootAbsolute,seQuote]]
+    [VarSet,argsB,[StrMerge," --host-version ",seQuote,"2026.0.1",seQuote," shell-probe"]]
+    [VarSet,command,[StrMerge,argsA,argsB]]
+    [RoutineCall,SELaunch,command,seMarkerAbsolute,seAbsoluteLength]
+]
+
+[RoutineDef,SERunBundleId,
+    [VarSet,argsA,[StrMerge,"open -n -b com.rodin.zbrush.bridge.sidecar --args --root ",seQuote,seRootBundleId,seQuote]]
+    [VarSet,argsB,[StrMerge," --host-version ",seQuote,"2026.0.1",seQuote," shell-probe"]]
+    [VarSet,command,[StrMerge,argsA,argsB]]
+    [RoutineCall,SELaunch,command,seMarkerBundleId,seBundleIdLength]
+]
+
+[RoutineDef,SERunEnvBinary,
+    [VarSet,argsA,[StrMerge,"/usr/bin/env ",seQuote,seBinary,seQuote," --root ",seQuote,seRootEnv,seQuote]]
+    [VarSet,argsB,[StrMerge," --host-version ",seQuote,"2026.0.1",seQuote," shell-probe"]]
+    [VarSet,command,[StrMerge,argsA,argsB]]
+    [RoutineCall,SELaunch,command,seMarkerEnv,seEnvLength]
+]
+
+[RoutineDef,SERunQuotedBinary,
+    [VarSet,argsA,[StrMerge,seQuote,seBinary,seQuote," --root ",seQuote,seRootQuoted,seQuote]]
+    [VarSet,argsB,[StrMerge," --host-version ",seQuote,"2026.0.1",seQuote," shell-probe"]]
+    [VarSet,command,[StrMerge,argsA,argsB]]
+    [RoutineCall,SELaunch,command,seMarkerQuoted,seQuotedLength]
+]
+
+[RoutineDef,SEReset,
+    [RoutineCall,SEResolveModernMarker]
+    [If,[FileExists,seTouchMarker],[FileDelete,seTouchMarker]]
+    [If,[StrLength,seModernMarker],[If,[FileExists,seModernMarker],[FileDelete,seModernMarker]]]
+    [If,[FileExists,seMarkerOpen],[FileDelete,seMarkerOpen]]
+    [If,[FileExists,seMarkerAbsolute],[FileDelete,seMarkerAbsolute]]
+    [If,[FileExists,seMarkerBundleId],[FileDelete,seMarkerBundleId]]
+    [If,[FileExists,seMarkerEnv],[FileDelete,seMarkerEnv]]
+    [If,[FileExists,seMarkerQuoted],[FileDelete,seMarkerQuoted]]
+    [VarSet,seTextEditRequested,0]
+    [VarSet,seTouchLength,0]
+    [VarSet,seCurrentLength,0]
+    [VarSet,seOpenLength,0]
+    [VarSet,seAbsoluteLength,0]
+    [VarSet,seBundleIdLength,0]
+    [VarSet,seEnvLength,0]
+    [VarSet,seQuotedLength,0]
+    [NoteBar,"ShellExecute probe results reset."]
+]
+
+[RoutineDef,SEShowEnvironment,
+    [RoutineCall,SEResolveModernMarker]
+    [VarSet,lineA,[StrMerge,"host_os=",seOS,seNewline,"host_version=",seVersion,seNewline,"bundle_info_visible=",[FileExists,seInfo],seNewline]]
+    [VarSet,lineB,[StrMerge,"binary_visible=",[FileExists,seBinary],seNewline,"modern_marker_resolved=",([StrLength,seModernMarker]>0),seNewline]]
+    [VarSet,lineC,[StrMerge,"app_path_length=",[StrLength,seApp],seNewline,"binary_path_length=",[StrLength,seBinary]]]
+    [Note,[StrMerge,lineA,lineB,lineC],,5]
+]
+
+[RoutineDef,SECheckResults,
+    [RoutineCall,SEResolveModernMarker]
+    [VarSet,currentResult,0]
+    [If,[StrLength,seModernMarker],[VarSet,currentResult,[FileExists,seModernMarker]]]
+    [VarSet,lineA,[StrMerge,"touch_absolute=",[FileExists,seTouchMarker]," len=",seTouchLength,seNewline,"textedit_requested=",seTextEditRequested,seNewline]]
+    [VarSet,lineB,[StrMerge,"open_current_session=",currentResult," len=",seCurrentLength,seNewline,"open_explicit_root=",[FileExists,seMarkerOpen]," len=",seOpenLength,seNewline]]
+    [VarSet,lineC,[StrMerge,"open_absolute_new=",[FileExists,seMarkerAbsolute]," len=",seAbsoluteLength,seNewline,"open_bundle_id=",[FileExists,seMarkerBundleId]," len=",seBundleIdLength,seNewline]]
+    [VarSet,lineD,[StrMerge,"env_binary=",[FileExists,seMarkerEnv]," len=",seEnvLength,seNewline,"quoted_binary=",[FileExists,seMarkerQuoted]," len=",seQuotedLength]]
+    [Note,[StrMerge,lineA,lineB,lineC,lineD],,8]
+]
+
+[ISubPalette,"ZPlugin:Rodin Shell Probe"]
+[IButton,"ZPlugin:Rodin Shell Probe:Environment","Show redacted probe prerequisites",[RoutineCall,SEShowEnvironment],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:Reset Results","Delete probe marker files",[RoutineCall,SEReset],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:1 Absolute Touch","Test a direct executable with one quoted argument",[RoutineCall,SERunTouch],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:2 Open TextEdit","Test the documented open-target form; record visible behavior",[RoutineCall,SERunTextEdit],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:3 Current Session Form","Test the exact production open and modern-session argument shape",[RoutineCall,SERunCurrent],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:4 Open Explicit Root","Test open with an app path and explicit root",[RoutineCall,SERunOpenRoot],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:5 Absolute Open New","Test /usr/bin/open with a forced new background instance",[RoutineCall,SERunAbsoluteOpen],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:6 Open Bundle ID","Test open by bundle identifier without an app path",[RoutineCall,SERunBundleId],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:7 Env Binary","Test direct binary launch through /usr/bin/env",[RoutineCall,SERunEnvBinary],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:8 Quoted Binary","Test a quoted binary as the first command token",[RoutineCall,SERunQuotedBinary],,1]
+[IButton,"ZPlugin:Rodin Shell Probe:Check Results","Show marker results and command lengths",[RoutineCall,SECheckResults],,1]
+
+[RoutineCall,SEResolveModernMarker]

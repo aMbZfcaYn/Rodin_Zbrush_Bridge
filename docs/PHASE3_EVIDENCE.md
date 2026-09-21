@@ -176,6 +176,15 @@ ZBrush 2026.1.2 上确认启动、状态、退出和重启前，本项保持 Ret
 移除 `-n -g`，收敛为 Maxon 文档示例对应的 `open <bundle> --args ...`。若该最小形式仍不
 创建 session，则不再继续排列 `open` 参数，而应设计新的 macOS 启动 adapter。
 
+后续完整分层测试确认：直接二进制、Terminal `open <bundle> --args ...`、`open -n -g`、
+签名、quarantine、universal2 架构和 session 状态投影均正常；只有从 ZBrush 发起时没有
+进程、ready/error/crash 投影，相关计数均为零。为在修改生产 adapter 前取得宿主能力证据，
+仓库新增独立手动探针 `tests/manual/macos-shell-execute-probe/`。它逐项测试绝对 `touch`、
+简单 `open <target>`、当前 modern session 形式、显式 root、绝对 `/usr/bin/open -n -g`、
+bundle identifier、`/usr/bin/env` 和首词带引号的直接二进制。sidecar 测试使用故意未知的
+`shell-probe` 命令，只写固定去敏错误 marker 后退出，不启动 daemon 或修改任务。该探针
+仍待 M4 / ZBrush 2026.1.2 实机执行；在记录结果前不选择新 adapter，也不改变 Gate P3。
+
 按 2026-08-25 用户决定，除已完成的 Windows 2026.2.1.1 启动/退出/重启生命周期外，
 其余 Gate P3 实机测试统一延期到当前开发结束，并交由其他测试人员执行。延期不改变 Gate
 状态，也不能作为支持声明的依据。用户同时明确批准这些 Deferred 项不阻塞 Phase 4

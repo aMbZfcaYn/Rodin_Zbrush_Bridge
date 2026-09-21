@@ -6,6 +6,7 @@
 *.yml text eol=lf
 *.sh text eol=lf
 plugin/zscript/*.txt text eol=crlf
+tests/manual/macos-shell-execute-probe/*.txt text eol=crlf
 
 *.icns binary
 *.ico binary

@@ -108,3 +108,11 @@ jobs:
             artifacts/output/build-info.txt
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload macOS ShellExecute probe
+        uses: actions/upload-artifact@v4
+        with:
+          name: RodinBridge-macOS-shell-probe-${{ github.sha }}
+          path: tests/manual/macos-shell-execute-probe
+          if-no-files-found: error
+          retention-days: 14
